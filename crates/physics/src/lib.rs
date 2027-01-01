@@ -6,11 +6,16 @@
 
 mod body;
 mod collision;
+mod deformation;
 mod joint;
 mod shape;
 mod world;
 
 pub use body::{Body, BodyId};
+pub use deformation::{
+    DeformationSettings, DeformationVariant, MeshData, SoftBody, SoftBodyId, SoftBodyStats,
+    VertexBinding,
+};
 pub use joint::RevoluteJointId;
 pub use shape::Shape;
 pub use world::World;

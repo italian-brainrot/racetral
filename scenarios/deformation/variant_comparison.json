@@ -1,0 +1,200 @@
+{
+  "name": "deformation-variant-comparison",
+  "tick_rate": 60,
+  "gravity": [
+    0,
+    -9.81,
+    0
+  ],
+  "camera": {
+    "position": [
+      10,
+      7,
+      14
+    ],
+    "target": [
+      0,
+      1,
+      0
+    ]
+  },
+  "commands": [
+    {
+      "type": "spawn",
+      "id": "floor",
+      "shape": {
+        "type": "box",
+        "half_extents": [
+          12,
+          0.5,
+          8
+        ]
+      },
+      "body": {
+        "static": true,
+        "position": [
+          0,
+          -0.5,
+          0
+        ],
+        "friction": 0.8
+      },
+      "color": [
+        0.12,
+        0.16,
+        0.21,
+        1
+      ]
+    },
+    {
+      "type": "spawn_model",
+      "id": "car-vbd_mesh",
+      "model": "classic_coupe",
+      "body": {
+        "static": false,
+        "gravity_scale": 0,
+        "position": [
+          -5,
+          0,
+          0
+        ],
+        "mass": 300
+      },
+      "variant": "vbd_mesh",
+      "settings": {
+        "target_spacing": 0.4,
+        "max_particles": 768,
+        "iterations": 4,
+        "substeps": 2,
+        "stiffness": 0.35,
+        "damping": 0.08,
+        "collision_enabled": true
+      }
+    },
+    {
+      "type": "spawn_model",
+      "id": "car-particle_xpbd",
+      "model": "classic_coupe",
+      "body": {
+        "static": false,
+        "gravity_scale": 0,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "mass": 300
+      },
+      "variant": "particle_xpbd",
+      "settings": {
+        "target_spacing": 0.4,
+        "max_particles": 768,
+        "iterations": 4,
+        "substeps": 2,
+        "stiffness": 0.35,
+        "damping": 0.08,
+        "collision_enabled": true
+      }
+    },
+    {
+      "type": "spawn_model",
+      "id": "car-shape_matching",
+      "model": "classic_coupe",
+      "body": {
+        "static": false,
+        "gravity_scale": 0,
+        "position": [
+          5,
+          0,
+          0
+        ],
+        "mass": 300
+      },
+      "variant": "shape_matching",
+      "settings": {
+        "target_spacing": 0.4,
+        "max_particles": 768,
+        "iterations": 4,
+        "substeps": 2,
+        "stiffness": 0.35,
+        "damping": 0.08,
+        "collision_enabled": true
+      }
+    },
+    {
+      "type": "step",
+      "ticks": 3
+    },
+    {
+      "type": "snapshot",
+      "path": "rest.json"
+    },
+    {
+      "type": "screenshot",
+      "path": "rest.png"
+    },
+    {
+      "type": "crush",
+      "id": "car-vbd_mesh",
+      "center": [
+        -5,
+        1,
+        0
+      ],
+      "radius": 3.2,
+      "displacement": [
+        0,
+        -0.65,
+        0
+      ],
+      "strength": 1
+    },
+    {
+      "type": "crush",
+      "id": "car-particle_xpbd",
+      "center": [
+        0,
+        1,
+        0
+      ],
+      "radius": 3.2,
+      "displacement": [
+        0,
+        -0.65,
+        0
+      ],
+      "strength": 1
+    },
+    {
+      "type": "crush",
+      "id": "car-shape_matching",
+      "center": [
+        5,
+        1,
+        0
+      ],
+      "radius": 3.2,
+      "displacement": [
+        0,
+        -0.65,
+        0
+      ],
+      "strength": 1
+    },
+    {
+      "type": "step",
+      "ticks": 45
+    },
+    {
+      "type": "snapshot",
+      "path": "comparison.json"
+    },
+    {
+      "type": "screenshot",
+      "path": "comparison.png"
+    },
+    {
+      "type": "quit"
+    }
+  ]
+}

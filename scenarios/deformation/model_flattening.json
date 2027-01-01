@@ -1,0 +1,191 @@
+{
+  "name": "deformation-model-flattening",
+  "tick_rate": 60,
+  "gravity": [
+    0,
+    -9.81,
+    0
+  ],
+  "camera": {
+    "position": [
+      13,
+      10,
+      19
+    ],
+    "target": [
+      1,
+      0.5,
+      0
+    ]
+  },
+  "commands": [
+    {
+      "type": "spawn",
+      "id": "floor",
+      "shape": {
+        "type": "box",
+        "half_extents": [
+          14,
+          0.5,
+          10
+        ]
+      },
+      "body": {
+        "static": true,
+        "position": [
+          0,
+          -0.5,
+          0
+        ],
+        "friction": 0.8
+      },
+      "color": [
+        0.12,
+        0.16,
+        0.21,
+        1
+      ]
+    },
+    {
+      "type": "spawn_model",
+      "id": "coupe",
+      "model": "classic_coupe",
+      "body": {
+        "static": true,
+        "position": [
+          -6,
+          0,
+          0
+        ],
+        "mass": 300
+      },
+      "variant": "vbd_mesh",
+      "settings": {
+        "target_spacing": 0.4,
+        "max_particles": 1024,
+        "iterations": 2,
+        "substeps": 1,
+        "stiffness": 0,
+        "damping": 0.08,
+        "collision_enabled": true
+      }
+    },
+    {
+      "type": "spawn_model",
+      "id": "plane",
+      "model": "light_aircraft",
+      "body": {
+        "static": true,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "mass": 300
+      },
+      "variant": "particle_xpbd",
+      "settings": {
+        "target_spacing": 0.55,
+        "max_particles": 1024,
+        "iterations": 2,
+        "substeps": 1,
+        "stiffness": 0,
+        "damping": 0.08,
+        "collision_enabled": true
+      }
+    },
+    {
+      "type": "spawn_model",
+      "id": "buggy",
+      "model": "tube_buggy",
+      "body": {
+        "static": true,
+        "position": [
+          7,
+          0,
+          0
+        ],
+        "mass": 300
+      },
+      "variant": "shape_matching",
+      "settings": {
+        "target_spacing": 0.4,
+        "max_particles": 1024,
+        "iterations": 2,
+        "substeps": 1,
+        "stiffness": 0,
+        "damping": 0.08,
+        "collision_enabled": true
+      }
+    },
+    {
+      "type": "step",
+      "ticks": 2
+    },
+    {
+      "type": "snapshot",
+      "path": "rest.json"
+    },
+    {
+      "type": "screenshot",
+      "path": "rest.png"
+    },
+    {
+      "type": "scale_deformation",
+      "id": "coupe",
+      "center": [
+        -6,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        0.025,
+        1
+      ]
+    },
+    {
+      "type": "scale_deformation",
+      "id": "plane",
+      "center": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        0.025,
+        1
+      ]
+    },
+    {
+      "type": "scale_deformation",
+      "id": "buggy",
+      "center": [
+        7,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        0.025,
+        1
+      ]
+    },
+    {
+      "type": "step",
+      "ticks": 6
+    },
+    {
+      "type": "snapshot",
+      "path": "flattened.json"
+    },
+    {
+      "type": "screenshot",
+      "path": "flattened.png"
+    },
+    {
+      "type": "quit"
+    }
+  ]
+}

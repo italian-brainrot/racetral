@@ -34,19 +34,84 @@ The GLBs embed their images and do not need external texture paths. The
 validator and records triangle counts, dimensions, ground clearance, and the
 named wheel/propeller nodes.
 
-## Visual and deformation notes
+## Import and deformation
 
 The main shells and wings are continuous quad/loft meshes rather than assemblies
 of unrelated cuboids. Paint, rubber, metal, and upholstery use image-based color
 and roughness textures; rubber, metal, and fabric also have normal maps. The
 models are intentionally low-poly, with separate wheel and control nodes for
-later inspection.
+inspection and deformation.
 
-These are visual assets only: no gameplay, vehicle controller, physics body,
-collider, or soft-body binding is included. For a future deformation pass,
-subdivide/remesh the relevant shell while preserving its UVs and bind the main
-body, cabin/canopy, and each tire independently. Keep the named roots and wheel
-transforms when converting the visual meshes to simulation meshes.
+`src/model.rs` provides synchronous GLB loading through `ModelLibrary` and
+`load_model`. It decodes mesh primitives, node transforms, UVs/normals,
+materials, and embedded images into renderer-independent data. It does not need
+an OS window or a renderer, so `--no-render` scenarios can import and simulate
+models too. Loading is triggered by the harness's `spawn_model` command; there
+is no separate renderer-dependent import step.
+
+A `spawn_model` command combines the selected primitives in root-local space
+and creates **one soft body** for that combined mesh. By default every primitive
+is included. The optional `parts` array filters mesh primitives by exact node
+name or inherited `part_role` value; `"*"` selects all parts. Organizational
+group nodes such as `BODY` are not mesh primitives, so a role such as
+`deformable_body_shell` is a valid selector where the group name `BODY` is not.
+Part selection controls mesh assembly, not independent vehicle dynamics: the
+current implementation does not create separate chassis, wheel, suspension, or
+controller bodies.
+
+The physics crate automatically generates a physical-spacing particle layout,
+a triangle BVH, and normalized vertex bindings. The full imported render mesh
+is retained for presentation, while a deterministic collision LOD is used for
+contact processing. Thus Blender remeshing is not required just to obtain a
+deformable body, although authors can still adjust the source assets. See
+[docs/PHYSICS.md](docs/PHYSICS.md) for solver variants and contact limitations.
+
+A minimal model spawn looks like this:
+
+```json
+{
+  "type": "spawn_model",
+  "id": "coupe",
+  "model": "classic_coupe",
+  "variant": "particle_xpbd",
+  "body": { "mass": 300, "position": [0, 4, 0] },
+  "settings": { "target_spacing": 0.4, "max_particles": 768 }
+}
+```
+
+`model` is the GLB file stem under `assets/models`. `variant` is `vbd_mesh`
+(default), `particle_xpbd`, or `shape_matching`. Omitted settings use the
+physics defaults; the complete settings schema and defaults are documented in
+[docs/HEADLESS.md](docs/HEADLESS.md#deformable-glb-models).
+
+The imported material groups and UV seams are preserved by the renderer. Render
+positions come from the soft-body bindings, and normals are refreshed from the
+deformed geometry periodically. The collision LOD is a physics approximation,
+not a second visual asset.
+
+### Authoring commands
+
+These commands operate on a spawned soft-body ID and work in both headless and
+windowed playback:
+
+| Command | Fields | Behavior |
+| --- | --- | --- |
+| `crush` | `id`, world-space `center`, `radius`, world-space `displacement`, optional `strength` (default `1`) | Applies a smooth radial falloff displacement to nearby particles. |
+| `scale_deformation` | `id`, world-space `center`, component-wise `scale` | Applies an affine scale about the center; for example `[1, 0.025, 1]` flattens along Y. |
+| `reset_deformation` | `id` | Restores the initial world-space particle layout and zeroes particle velocities. |
+
+A model spawned with `body.static: true` is pinned against gravity, solver
+movement, and contacts, but these explicit authoring commands can still deform
+it. This is used by `scenarios/deformation/model_flattening.json`.
+
+The harness also provides `benchmark_deformation` for repeatable multi-instance
+physics benchmarks. The Python driver in `tools/benchmark_deformation.py` runs
+those scenarios through the real headless loop; see the benchmark commands and
+measured results section in [docs/PHYSICS.md](docs/PHYSICS.md).
+
+There is still no gameplay or complete vehicle controller. In particular,
+soft-body deformation does not yet provide two-way soft/rigid response or
+intra-body self-collision.
 
 ## Rebuilding and validation
 
@@ -66,7 +131,12 @@ blender -b --factory-startup --python-exit-code 1 \
 ```
 
 To iterate on one model, append `-- car`, `-- plane`, or `-- buggy` after the
-Blender script path. Preview renders are written to `assets/models/previews`. The validator checks
-the exported GLB
-files themselves, including embedded images, spawn roots, triangle counts,
-world-space bounds, and ground clearance.
+Blender script path. Preview renders are written to `assets/models/previews`.
+The validator checks the exported GLB files themselves, including embedded
+images, spawn roots, triangle counts, world-space bounds, and ground clearance.
+
+To check the runtime importer without rendering:
+
+```bash
+cargo test --test model_import
+```

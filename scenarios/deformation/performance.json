@@ -1,0 +1,119 @@
+{
+  "name": "deformation-performance",
+  "tick_rate": 60,
+  "gravity": [
+    0,
+    0,
+    0
+  ],
+  "commands": [
+    {
+      "type": "benchmark_deformation",
+      "model": "classic_coupe",
+      "count": 1,
+      "ticks": 30,
+      "variant": "vbd_mesh",
+      "settings": {
+        "target_spacing": 0.5,
+        "max_particles": 512,
+        "iterations": 2,
+        "substeps": 1,
+        "stiffness": 0.5,
+        "damping": 0.05,
+        "collision_enabled": false
+      },
+      "columns": 4,
+      "spacing": 6
+    },
+    {
+      "type": "clear"
+    },
+    {
+      "type": "benchmark_deformation",
+      "model": "classic_coupe",
+      "count": 4,
+      "ticks": 30,
+      "variant": "vbd_mesh",
+      "settings": {
+        "target_spacing": 0.5,
+        "max_particles": 512,
+        "iterations": 2,
+        "substeps": 1,
+        "stiffness": 0.5,
+        "damping": 0.05,
+        "collision_enabled": false
+      },
+      "columns": 4,
+      "spacing": 6
+    },
+    {
+      "type": "clear"
+    },
+    {
+      "type": "benchmark_deformation",
+      "model": "classic_coupe",
+      "count": 8,
+      "ticks": 30,
+      "variant": "vbd_mesh",
+      "settings": {
+        "target_spacing": 0.5,
+        "max_particles": 512,
+        "iterations": 2,
+        "substeps": 1,
+        "stiffness": 0.5,
+        "damping": 0.05,
+        "collision_enabled": false
+      },
+      "columns": 4,
+      "spacing": 6
+    },
+    {
+      "type": "clear"
+    },
+    {
+      "type": "benchmark_deformation",
+      "model": "classic_coupe",
+      "count": 16,
+      "ticks": 30,
+      "variant": "vbd_mesh",
+      "settings": {
+        "target_spacing": 0.5,
+        "max_particles": 512,
+        "iterations": 2,
+        "substeps": 1,
+        "stiffness": 0.5,
+        "damping": 0.05,
+        "collision_enabled": false
+      },
+      "columns": 4,
+      "spacing": 6
+    },
+    {
+      "type": "clear"
+    },
+    {
+      "type": "benchmark_deformation",
+      "model": "classic_coupe",
+      "count": 32,
+      "ticks": 30,
+      "variant": "vbd_mesh",
+      "settings": {
+        "target_spacing": 0.5,
+        "max_particles": 512,
+        "iterations": 2,
+        "substeps": 1,
+        "stiffness": 0.5,
+        "damping": 0.05,
+        "collision_enabled": false
+      },
+      "columns": 4,
+      "spacing": 6
+    },
+    {
+      "type": "clear"
+    },
+    {
+      "type": "quit"
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "name": "deformation-impact",
+  "tick_rate": 60,
+  "gravity": [
+    0,
+    -9.81,
+    0
+  ],
+  "camera": {
+    "position": [
+      7,
+      5,
+      9
+    ],
+    "target": [
+      0,
+      1,
+      0
+    ]
+  },
+  "commands": [
+    {
+      "type": "spawn",
+      "id": "floor",
+      "shape": {
+        "type": "box",
+        "half_extents": [
+          8,
+          0.5,
+          8
+        ]
+      },
+      "body": {
+        "static": true,
+        "position": [
+          0,
+          -0.5,
+          0
+        ],
+        "friction": 0.8
+      },
+      "color": [
+        0.12,
+        0.16,
+        0.21,
+        1
+      ]
+    },
+    {
+      "type": "spawn_model",
+      "id": "impact-car",
+      "model": "classic_coupe",
+      "body": {
+        "static": false,
+        "position": [
+          0,
+          4,
+          0
+        ],
+        "mass": 300
+      },
+      "variant": "particle_xpbd",
+      "settings": {
+        "target_spacing": 0.4,
+        "max_particles": 768,
+        "iterations": 4,
+        "substeps": 2,
+        "stiffness": 0.25,
+        "damping": 0.08,
+        "collision_enabled": true
+      }
+    },
+    {
+      "type": "step",
+      "ticks": 120
+    },
+    {
+      "type": "snapshot",
+      "path": "impact.json"
+    },
+    {
+      "type": "screenshot",
+      "path": "impact.png"
+    },
+    {
+      "type": "quit"
+    }
+  ]
+}

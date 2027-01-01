@@ -9,6 +9,7 @@ use bevy::{
 use racetral::{
     app::{AppPlugin, Screen, UiState},
     harness::{Harness, HarnessPlugin, Scenario},
+    model_rendering::ModelRenderingPlugin,
     physics::{PhysicsPlugin, PhysicsWorld},
     rendering::{RenderConfig, RenderingPlugin},
 };
@@ -172,7 +173,8 @@ fn build_app(cli: &Cli, scenario: Option<Scenario>) -> Result<App, String> {
                 camera,
                 headless: cli.headless,
             },
-        });
+        })
+        .add_plugins(ModelRenderingPlugin);
     }
     app.add_plugins(AppPlugin {
         ui_enabled: cli.render,

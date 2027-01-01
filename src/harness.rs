@@ -1,11 +1,13 @@
 use std::{
     collections::{HashMap, VecDeque},
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Mutex,
         mpsc::{self, Receiver, TryRecvError},
     },
+    time::{Duration, Instant},
 };
 
 use bevy::{
@@ -13,13 +15,17 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-use racetral_physics::{Body, BodyId, Quat, RevoluteJointId, Shape, Vec3, World};
+use racetral_physics::{
+    Body, BodyId, DeformationSettings, DeformationVariant, MeshData, Quat, RevoluteJointId, Shape,
+    SoftBody, Vec3, World,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
     action::AppAction,
-    physics::PhysicsWorld,
+    model_rendering::{ModelPartVisualSpawn, SpawnModelVisual},
+    physics::{ModelAssets, ModelInstances, PhysicsWorld},
     rendering::{CameraPose, CameraTransform, OffscreenTarget, SpawnVisual},
 };
 
@@ -78,6 +84,13 @@ impl Scenario {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HarnessCommand {
     Spawn(SpawnCommand),
+    SpawnModel(SpawnModelCommand),
+    Crush(CrushCommand),
+    ScaleDeformation(ScaleDeformationCommand),
+    ResetDeformation {
+        id: String,
+    },
+    BenchmarkDeformation(DeformationBenchmarkCommand),
     AddRevoluteJoint(RevoluteJointSpec),
     Step {
         #[serde(default = "default_step_ticks")]
@@ -204,6 +217,67 @@ fn default_color() -> [f32; 4] {
     [0.25, 0.55, 0.95, 1.0]
 }
 
+/// Spawn a complete low-poly GLB as one automatically tessellated soft body.
+/// `parts` optionally limits the imported node names; by default every
+/// primitive is included so the visual and collision meshes stay aligned.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SpawnModelCommand {
+    pub id: String,
+    pub model: String,
+    #[serde(default)]
+    pub body: BodySpec,
+    #[serde(default)]
+    pub variant: DeformationVariant,
+    #[serde(default)]
+    pub settings: DeformationSettings,
+    #[serde(default)]
+    pub parts: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CrushCommand {
+    pub id: String,
+    pub center: [f32; 3],
+    pub radius: f32,
+    pub displacement: [f32; 3],
+    #[serde(default = "default_crush_strength")]
+    pub strength: f32,
+}
+
+fn default_crush_strength() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ScaleDeformationCommand {
+    pub id: String,
+    pub center: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeformationBenchmarkCommand {
+    pub model: String,
+    pub count: usize,
+    pub ticks: u32,
+    #[serde(default)]
+    pub variant: DeformationVariant,
+    #[serde(default)]
+    pub settings: DeformationSettings,
+    #[serde(default = "default_benchmark_columns")]
+    pub columns: usize,
+    #[serde(default = "default_benchmark_spacing")]
+    pub spacing: f32,
+}
+
+fn default_benchmark_columns() -> usize {
+    4
+}
+
+fn default_benchmark_spacing() -> f32 {
+    6.0
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ShapeSpec {
@@ -312,6 +386,7 @@ pub struct Harness {
     pub output_dir: PathBuf,
     pub commands: VecDeque<HarnessCommand>,
     pub names: HashMap<String, BodyId>,
+    pub model_names: HashMap<String, u64>,
     pub done: bool,
     pub error: Option<String>,
     pub waiting_for_screenshot: bool,
@@ -341,6 +416,7 @@ impl Harness {
             output_dir,
             commands: scenario.commands.into(),
             names: HashMap::new(),
+            model_names: HashMap::new(),
             done: false,
             error: None,
             waiting_for_screenshot: false,
@@ -404,6 +480,9 @@ impl Harness {
 
 pub fn emit(value: Value) {
     println!("RACETRAL_EVENT {value}");
+    // Automation consumers need frame timestamps while the process is still
+    // running, not only after stdout has been flushed at exit.
+    let _ = std::io::stdout().flush();
 }
 
 pub fn snapshot_json(world: &World) -> Value {
@@ -442,13 +521,92 @@ pub fn snapshot_json(world: &World) -> Value {
             })
         })
         .collect::<Vec<_>>();
+    let soft_bodies = world
+        .soft_bodies()
+        .map(|body| {
+            // Snapshots are infrequent, but including small samples of both
+            // meshes makes deformation regression tests meaningful without
+            // serializing a dense vehicle. The physics mesh may be an LOD;
+            // the render mesh always retains every source/UV vertex.
+            let positions = body.render_positions();
+            let collision = body.current_collision_mesh();
+            let collision_positions = collision.vertices;
+            let mut minimum = Vec3::splat(f32::INFINITY);
+            let mut maximum = Vec3::splat(f32::NEG_INFINITY);
+            for position in &positions {
+                minimum = minimum.min(*position);
+                maximum = maximum.max(*position);
+            }
+            let particle_positions = body.particle_positions();
+            let mut particle_minimum = Vec3::splat(f32::INFINITY);
+            let mut particle_maximum = Vec3::splat(f32::NEG_INFINITY);
+            for position in &particle_positions {
+                particle_minimum = particle_minimum.min(*position);
+                particle_maximum = particle_maximum.max(*position);
+            }
+            let min_vertex = positions
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    a.y.total_cmp(&b.y)
+                })
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            let sample_count = if collision_positions.len() <= 64 {
+                collision_positions.len()
+            } else {
+                16
+            };
+            let collision_vertices = collision_positions[..sample_count]
+                .iter()
+                .map(|position| vec_array(*position))
+                .collect::<Vec<_>>();
+            json!({
+                "id": body.name,
+                "soft_body_id": body.id.get(),
+                "variant": body.variant,
+                "settings": body.settings,
+                "gravity_scale": body.gravity_scale,
+                "static": body.is_static,
+                "particle_count": body.particle_count(),
+                "particle_finite": particle_positions.iter().all(|position| position.is_finite()),
+                "constraints": {
+                    "distance": body.constraint_counts().0,
+                    "tetrahedra": body.constraint_counts().1,
+                    "clusters": body.constraint_counts().2,
+                },
+                "mass": body.total_mass(),
+                "max_displacement": body.max_displacement(),
+                "current_aabb": {"min": vec_array(minimum), "max": vec_array(maximum)},
+                "particle_aabb": {"min": vec_array(particle_minimum), "max": vec_array(particle_maximum)},
+                "max_binding_offset": body.max_binding_offset(),
+                "min_vertex": min_vertex,
+                "min_vertex_offset": body.binding_offset(min_vertex).map(vec_array),
+                "render_mesh": {
+                    "vertex_count": positions.len(),
+                    "triangle_count": body.source_mesh().triangles.len(),
+                    "finite": positions.iter().all(|position| position.is_finite()),
+                },
+                "collision_mesh": {
+                    "vertex_count": collision_positions.len(),
+                    "triangle_count": collision.triangles.len(),
+                    "vertices_sample": collision_vertices,
+                    "finite": collision_positions.iter().all(|position| position.is_finite()),
+                },
+            })
+        })
+        .collect::<Vec<_>>();
     json!({
         "scenario": "physics",
         "tick": world.tick,
-        "body_count": world.len(),
+        "body_count": world.physical_len(),
+        "rigid_body_count": world.rigid_len(),
+        "soft_body_count": world.soft_len(),
         "broad_phase_candidate_pairs": world.broad_phase_candidate_pairs,
+        "soft_body_contacts": world.soft_body_contacts,
         "gravity": vec_array(world.gravity),
         "bodies": bodies,
+        "soft_bodies": soft_bodies,
     })
 }
 
@@ -478,6 +636,7 @@ pub struct HarnessPlugin;
 impl Plugin for HarnessPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SpawnVisual>()
+            .add_message::<SpawnModelVisual>()
             .add_message::<CameraTransform>()
             .add_systems(Update, run_harness);
     }
@@ -495,8 +654,11 @@ pub(crate) fn run_harness(
     mut harness: ResMut<Harness>,
     mut physics: ResMut<PhysicsWorld>,
     mut spawn_events: MessageWriter<SpawnVisual>,
+    mut model_spawn_events: MessageWriter<SpawnModelVisual>,
     mut camera_events: MessageWriter<CameraTransform>,
     mut actions: MessageWriter<AppAction>,
+    mut model_assets: ResMut<ModelAssets>,
+    mut model_instances: ResMut<ModelInstances>,
     target: Option<Res<OffscreenTarget>>,
 ) {
     if harness.done || harness.waiting_for_screenshot {
@@ -534,7 +696,9 @@ pub(crate) fn run_harness(
     let result: Result<(), String> = (|| {
         match command {
             HarnessCommand::Spawn(spec) => {
-                if harness.names.contains_key(&spec.id) {
+                if harness.names.contains_key(&spec.id)
+                    || harness.model_names.contains_key(&spec.id)
+                {
                     return Err(format!("duplicate body id '{}'", spec.id));
                 }
                 let body = spec.build_body()?;
@@ -553,6 +717,60 @@ pub(crate) fn run_harness(
                     "id": name,
                     "body_id": body_id.get(),
                 }));
+            }
+            HarnessCommand::SpawnModel(spec) => {
+                spawn_model_command(
+                    &spec,
+                    &mut harness,
+                    &mut physics,
+                    &mut model_assets,
+                    &mut model_instances,
+                    &mut model_spawn_events,
+                )?;
+            }
+            HarnessCommand::Crush(spec) => {
+                let body = physics
+                    .soft_body_named_mut(&spec.id)
+                    .ok_or_else(|| format!("unknown deformable model '{}'", spec.id))?;
+                body.apply_radial_displacement(
+                    Vec3::from(spec.center),
+                    spec.radius,
+                    Vec3::from(spec.displacement),
+                    spec.strength,
+                );
+                emit(json!({
+                    "type": "deformation_applied",
+                    "id": spec.id,
+                    "max_displacement": body.max_displacement(),
+                }));
+            }
+            HarnessCommand::ScaleDeformation(spec) => {
+                let body = physics
+                    .soft_body_named_mut(&spec.id)
+                    .ok_or_else(|| format!("unknown deformable model '{}'", spec.id))?;
+                body.apply_affine_scale(Vec3::from(spec.center), Vec3::from(spec.scale));
+                emit(json!({
+                    "type": "deformation_scaled",
+                    "id": spec.id,
+                    "max_displacement": body.max_displacement(),
+                }));
+            }
+            HarnessCommand::ResetDeformation { id } => {
+                let body = physics
+                    .soft_body_named_mut(&id)
+                    .ok_or_else(|| format!("unknown deformable model '{id}'"))?;
+                body.reset();
+                emit(json!({"type": "deformation_reset", "id": id}));
+            }
+            HarnessCommand::BenchmarkDeformation(spec) => {
+                benchmark_deformation_command(
+                    &spec,
+                    &mut harness,
+                    &mut physics,
+                    &mut model_assets,
+                    &mut model_instances,
+                    &mut model_spawn_events,
+                )?;
             }
             HarnessCommand::AddRevoluteJoint(spec) => {
                 let joint = spec.add(&harness.names, &mut physics)?;
@@ -649,6 +867,9 @@ pub(crate) fn run_harness(
             HarnessCommand::Clear => {
                 physics.clear();
                 harness.names.clear();
+                harness.model_names.clear();
+                model_instances.clear();
+                harness.skip_playback = true;
                 emit(json!({"type": "cleared"}));
             }
             HarnessCommand::ShowMainMenu => {
@@ -704,6 +925,314 @@ pub(crate) fn run_harness(
     if let Err(error) = result {
         harness.fail(error);
     }
+}
+
+fn benchmark_deformation_command(
+    spec: &DeformationBenchmarkCommand,
+    harness: &mut Harness,
+    physics: &mut PhysicsWorld,
+    model_assets: &mut ModelAssets,
+    model_instances: &mut ModelInstances,
+    events: &mut MessageWriter<SpawnModelVisual>,
+) -> Result<(), String> {
+    if spec.count == 0 || spec.count > 256 {
+        return Err("deformation benchmark count must be in 1..=256".into());
+    }
+    if spec.ticks == 0 || !spec.spacing.is_finite() || spec.spacing <= 0.0 {
+        return Err("deformation benchmark needs ticks and a positive grid spacing".into());
+    }
+    if physics.soft_len() != 0 || !harness.model_names.is_empty() {
+        return Err(
+            "deformation benchmark requires no existing soft models; issue clear first".into(),
+        );
+    }
+    spec.settings.validate()?;
+    let columns = spec.columns.max(1);
+    let rows = spec.count.div_ceil(columns);
+    let spawn_start = Instant::now();
+    for index in 0..spec.count {
+        let column = index % columns;
+        let row = index / columns;
+        let x = (column as f32 - (columns - 1) as f32 * 0.5) * spec.spacing;
+        let z = (row as f32 - (rows - 1) as f32 * 0.5) * spec.spacing;
+        let spawn = SpawnModelCommand {
+            id: format!("benchmark-{}-{index}", spec.model),
+            model: spec.model.clone(),
+            body: BodySpec {
+                // Keep the benchmark bodies at their authored positions while
+                // still exercising the complete dynamic soft-body solver.
+                is_static: false,
+                gravity_scale: 0.0,
+                position: [x, 0.0, z],
+                ..BodySpec::default()
+            },
+            variant: spec.variant,
+            settings: spec.settings,
+            parts: None,
+        };
+        spawn_model_command(
+            &spawn,
+            harness,
+            physics,
+            model_assets,
+            model_instances,
+            events,
+        )?;
+    }
+    let spawn_elapsed = spawn_start.elapsed();
+    let mut maximum_step = Duration::ZERO;
+    let step_start = Instant::now();
+    for _ in 0..spec.ticks {
+        let one_step = Instant::now();
+        physics.step(harness.fixed_dt);
+        maximum_step = maximum_step.max(one_step.elapsed());
+    }
+    let step_elapsed = step_start.elapsed();
+    let particles = physics
+        .soft_bodies()
+        .map(|body| body.particle_count())
+        .sum::<usize>();
+    let vertices = physics
+        .soft_bodies()
+        .map(|body| body.source_mesh().vertices.len())
+        .sum::<usize>();
+    let collision_vertices = physics
+        .soft_bodies()
+        .map(|body| body.collision_rest_mesh().vertices.len())
+        .sum::<usize>();
+    let finite = physics.soft_bodies().all(|body| {
+        body.particle_positions()
+            .iter()
+            .all(|position| position.is_finite())
+            && body
+                .render_positions()
+                .iter()
+                .all(|position| position.is_finite())
+            && body
+                .current_collision_mesh()
+                .vertices
+                .iter()
+                .all(|position| position.is_finite())
+    });
+    let steps = spec.ticks.max(1) as f64;
+    emit(json!({
+        "type": "deformation_benchmark_complete",
+        "model": spec.model,
+        "variant": spec.variant,
+        "count": spec.count,
+        "ticks": spec.ticks,
+        "particles": particles,
+        "source_vertices": vertices,
+        "collision_vertices": collision_vertices,
+        "spawn_ms": spawn_elapsed.as_secs_f64() * 1000.0,
+        "step_ms": step_elapsed.as_secs_f64() * 1000.0 / steps,
+        "max_step_ms": maximum_step.as_secs_f64() * 1000.0,
+        "finite": finite,
+    }));
+    if !finite {
+        return Err("deformation benchmark produced a non-finite state".into());
+    }
+    Ok(())
+}
+
+fn spawn_model_command(
+    spec: &SpawnModelCommand,
+    harness: &mut Harness,
+    physics: &mut PhysicsWorld,
+    model_assets: &mut ModelAssets,
+    model_instances: &mut ModelInstances,
+    events: &mut MessageWriter<SpawnModelVisual>,
+) -> Result<(), String> {
+    spawn_model_command_with_names(
+        spec,
+        &mut harness.model_names,
+        &harness.names,
+        physics,
+        model_assets,
+        model_instances,
+        events,
+    )
+}
+
+pub(crate) fn spawn_model_command_with_names(
+    spec: &SpawnModelCommand,
+    model_names: &mut HashMap<String, u64>,
+    rigid_names: &HashMap<String, BodyId>,
+    physics: &mut PhysicsWorld,
+    model_assets: &mut ModelAssets,
+    model_instances: &mut ModelInstances,
+    events: &mut MessageWriter<SpawnModelVisual>,
+) -> Result<(), String> {
+    if model_names.contains_key(&spec.id) || rigid_names.contains_key(&spec.id) {
+        return Err(format!("duplicate model id '{}'", spec.id));
+    }
+    let position = Vec3::from(spec.body.position);
+    let rotation = Quat::from_xyzw(
+        spec.body.rotation[0],
+        spec.body.rotation[1],
+        spec.body.rotation[2],
+        spec.body.rotation[3],
+    );
+    let rotation_length_squared = rotation.length_squared();
+    if !position.is_finite()
+        || !rotation.is_finite()
+        || !rotation_length_squared.is_finite()
+        || rotation_length_squared <= f32::EPSILON
+    {
+        return Err(format!("model '{}' has an invalid transform", spec.id));
+    }
+    let rotation = rotation.normalize();
+    if !rotation.is_finite() {
+        return Err(format!("model '{}' has an invalid transform", spec.id));
+    }
+    spec.settings.validate()?;
+    if !spec.body.linear_velocity.iter().all(|v| v.is_finite())
+        || !spec.body.angular_velocity.iter().all(|v| v.is_finite())
+        || !spec.body.gravity_scale.is_finite()
+    {
+        return Err(format!("model '{}' has invalid motion properties", spec.id));
+    }
+    if !spec.body.is_static && (!spec.body.mass.is_finite() || spec.body.mass <= 0.0) {
+        return Err(format!("model '{}' mass must be positive", spec.id));
+    }
+    // These fields belong to the rigid Body API. Silently accepting them for
+    // a soft model would produce a misleading scenario, so reject them until
+    // the soft-body adapter implements their semantics explicitly.
+    if Vec3::from(spec.body.angular_velocity) != Vec3::ZERO
+        || spec.body.friction != 0.5
+        || spec.body.restitution != 0.0
+        || spec.body.linear_damping != 0.0
+        || spec.body.angular_damping != 0.0
+    {
+        return Err(format!(
+            "model '{}' uses unsupported rigid-only motion properties; use static, mass, position, rotation, linear_velocity, and gravity_scale",
+            spec.id
+        ));
+    }
+
+    // Borrow the cached asset: images are Arc-backed and mesh data is only
+    // read while assembling the simulation's root-local coordinate space.
+    let asset = model_assets.0.load(&spec.model)?;
+    let selected = asset
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| {
+            spec.parts.as_ref().is_none_or(|names| {
+                names
+                    .iter()
+                    .any(|name| name == "*" || name == &part.node_name || name == &part.role)
+            })
+        })
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Err(format!("model '{}' has no selected mesh parts", spec.id));
+    }
+
+    let mut combined = MeshData {
+        vertices: Vec::new(),
+        triangles: Vec::new(),
+    };
+    let mut visual_parts = Vec::with_capacity(selected.len());
+    for (part_index, part) in selected {
+        let offset = combined.vertices.len();
+        let offset_u32 = u32::try_from(offset)
+            .map_err(|_| format!("model '{}' has too many vertices", spec.id))?;
+        combined.vertices.extend(part.mesh.vertices.iter().copied());
+        combined
+            .triangles
+            .extend(part.mesh.triangles.iter().map(|triangle| {
+                [
+                    triangle[0] + offset_u32,
+                    triangle[1] + offset_u32,
+                    triangle[2] + offset_u32,
+                ]
+            }));
+        visual_parts.push(ModelPartVisualSpawn {
+            part_index,
+            vertex_offset: offset,
+            vertex_count: part.mesh.vertices.len(),
+        });
+    }
+    combined.validate()?;
+    let template_key = format!(
+        "{}|{:?}|{}|{}|{}",
+        spec.model,
+        spec.parts,
+        spec.settings.target_spacing.to_bits(),
+        spec.settings.max_particles,
+        spec.settings.collision_vertex_limit
+    );
+    if !model_assets.1.templates.contains_key(&template_key) {
+        let prototype = SoftBody::from_mesh(
+            spec.id.clone(),
+            combined,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            spec.settings,
+        )?;
+        model_assets
+            .1
+            .templates
+            .insert(template_key.clone(), prototype);
+    }
+    let prototype = model_assets
+        .1
+        .templates
+        .get(&template_key)
+        .ok_or_else(|| "deformation template was not cached".to_string())?;
+    let mut soft = prototype.clone_with_transform(spec.id.clone(), position, rotation);
+    soft.settings = spec.settings;
+    soft.set_variant(spec.variant);
+    soft.set_mass(spec.body.mass)?;
+    soft.set_static(spec.body.is_static);
+    soft.set_linear_velocity(if spec.body.is_static {
+        Vec3::ZERO
+    } else {
+        Vec3::from(spec.body.linear_velocity)
+    })?;
+    soft.set_gravity_scale(if spec.body.is_static {
+        0.0
+    } else {
+        spec.body.gravity_scale
+    })?;
+    if soft
+        .particle_positions()
+        .iter()
+        .any(|position| !position.is_finite())
+        || soft
+            .render_positions()
+            .iter()
+            .any(|position| !position.is_finite())
+    {
+        return Err(format!(
+            "model '{}' transform produces a non-finite soft-body state",
+            spec.id
+        ));
+    }
+    let soft_id = physics.spawn_soft_body(soft)?;
+    let instance_id = model_instances.insert(spec.model.clone(), soft_id, spec.id.clone());
+    model_names.insert(spec.id.clone(), instance_id);
+    events.write(SpawnModelVisual {
+        instance_id,
+        model: spec.model.clone(),
+        soft_body: soft_id,
+        parts: visual_parts.clone(),
+    });
+    let body = physics
+        .get_soft(soft_id)
+        .ok_or_else(|| "new soft body disappeared during spawn".to_string())?;
+    emit(json!({
+        "type": "model_spawned",
+        "id": spec.id,
+        "model": spec.model,
+        "instance_id": instance_id,
+        "soft_body_id": soft_id.get(),
+        "variant": spec.variant,
+        "particles": body.particle_count(),
+        "parts": visual_parts.len(),
+    }));
+    Ok(())
 }
 
 #[cfg(test)]

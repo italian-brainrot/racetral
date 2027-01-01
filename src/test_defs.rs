@@ -3,10 +3,12 @@
 
 use crate::{
     harness::{
-        BodySpec, HarnessCommand, RevoluteJointSpec, Scenario, ShapeSpec, SpawnCommand, TorqueSpec,
+        BodySpec, CrushCommand, HarnessCommand, RevoluteJointSpec, Scenario, ShapeSpec,
+        SpawnCommand, SpawnModelCommand, TorqueSpec,
     },
     rendering::CameraPose,
 };
+use racetral_physics::DeformationVariant;
 
 pub const CUBE_BENCHMARK_STEPS: u32 = 60;
 pub const CAR_TOTAL_STEPS: u32 = 360;
@@ -211,6 +213,91 @@ pub fn car_scenario() -> Scenario {
             // the end of the 360-tick driving regression.
             position: [10.0, 8.0, 20.0],
             target: [10.0, 0.6, 0.0],
+        },
+        commands,
+    }
+}
+
+/// Three copies of the supplied coupe, each using a different deformation
+/// solver. The scenario is deliberately screenshot-free so it can also run in
+/// the interactive TestPlayer and in deterministic headless automation.
+pub fn deformation_scenario() -> Scenario {
+    let mut commands = vec![spawn(
+        "floor",
+        ShapeSpec::Box {
+            half_extents: [12.0, 0.5, 8.0],
+        },
+        BodySpec {
+            is_static: true,
+            position: [0.0, -0.5, 0.0],
+            friction: 0.8,
+            ..BodySpec::default()
+        },
+        [0.12, 0.16, 0.21, 1.0],
+    )];
+    let variants = [
+        (-5.0, DeformationVariant::VbdMesh),
+        (0.0, DeformationVariant::ParticleXpbd),
+        (5.0, DeformationVariant::ShapeMatching),
+    ];
+    for (x, variant) in variants {
+        let id = match variant {
+            DeformationVariant::VbdMesh => "car-vbd_mesh",
+            DeformationVariant::ParticleXpbd => "car-particle_xpbd",
+            DeformationVariant::ShapeMatching => "car-shape_matching",
+        };
+        commands.push(HarnessCommand::SpawnModel(SpawnModelCommand {
+            id: id.to_string(),
+            model: "classic_coupe".to_string(),
+            body: BodySpec {
+                is_static: false,
+                gravity_scale: 0.0,
+                position: [x, 0.0, 0.0],
+                ..BodySpec::default()
+            },
+            variant,
+            settings: racetral_physics::DeformationSettings {
+                target_spacing: 0.4,
+                max_particles: 768,
+                iterations: 4,
+                substeps: 2,
+                stiffness: 0.35,
+                damping: 0.08,
+                collision_enabled: true,
+                ..racetral_physics::DeformationSettings::default()
+            },
+            parts: None,
+        }));
+    }
+    commands.push(HarnessCommand::Step {
+        ticks: 3,
+        torques: Vec::new(),
+    });
+    for (x, variant) in variants {
+        let id = match variant {
+            DeformationVariant::VbdMesh => "car-vbd_mesh",
+            DeformationVariant::ParticleXpbd => "car-particle_xpbd",
+            DeformationVariant::ShapeMatching => "car-shape_matching",
+        };
+        commands.push(HarnessCommand::Crush(CrushCommand {
+            id: id.to_string(),
+            center: [x, 1.0, 0.0],
+            radius: 3.2,
+            displacement: [0.0, -0.65, 0.0],
+            strength: 1.0,
+        }));
+    }
+    commands.push(HarnessCommand::Step {
+        ticks: 45,
+        torques: Vec::new(),
+    });
+    Scenario {
+        name: "deformation-variant-comparison".to_string(),
+        tick_rate: 60.0,
+        gravity: [0.0, -9.81, 0.0],
+        camera: CameraPose {
+            position: [10.0, 7.0, 14.0],
+            target: [0.0, 1.0, 0.0],
         },
         commands,
     }

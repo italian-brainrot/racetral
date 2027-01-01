@@ -18,9 +18,10 @@ use crate::{
     action::AppAction,
     harness::{
         Harness, HarnessCommand, Scenario, SpawnCommand, apply_step_torques, emit, run_harness,
-        snapshot_json,
+        snapshot_json, spawn_model_command_with_names,
     },
-    physics::PhysicsWorld,
+    model_rendering::SpawnModelVisual,
+    physics::{ModelAssets, ModelInstances, PhysicsWorld},
     rendering::{CameraPose, CameraTransform, OffscreenTarget, RenderConfig, SpawnVisual},
     test_defs,
 };
@@ -149,6 +150,13 @@ impl PhysicsTestRegistry {
             scenario: test_defs::car_scenario(),
             benchmark: false,
         });
+        tests.push(PhysicsTest {
+            id: "deformation".to_string(),
+            name: "Deformation solver comparison".to_string(),
+            description: "VBD mesh, particle XPBD, and shape matching on the coupe.".to_string(),
+            scenario: test_defs::deformation_scenario(),
+            benchmark: false,
+        });
         Ok(Self { tests })
     }
 
@@ -262,6 +270,7 @@ fn apply_app_actions(
     mut player: ResMut<TestPlayer>,
     mut harness: ResMut<Harness>,
     mut physics: ResMut<PhysicsWorld>,
+    mut model_instances: ResMut<ModelInstances>,
     registry: Res<PhysicsTestRegistry>,
     buttons: Query<&UiButton>,
     mut camera_events: MessageWriter<CameraTransform>,
@@ -273,11 +282,21 @@ fn apply_app_actions(
         let result: Result<(), String> = (|| {
             match action {
                 AppAction::ShowMainMenu => {
-                    clear_scene(&mut player, &mut harness, &mut physics);
+                    clear_scene(
+                        &mut player,
+                        &mut harness,
+                        &mut physics,
+                        &mut model_instances,
+                    );
                     ui.show(Screen::MainMenu);
                 }
                 AppAction::ShowTests | AppAction::Back => {
-                    clear_scene(&mut player, &mut harness, &mut physics);
+                    clear_scene(
+                        &mut player,
+                        &mut harness,
+                        &mut physics,
+                        &mut model_instances,
+                    );
                     ui.show(Screen::Tests);
                 }
                 AppAction::SelectTest(id) => {
@@ -299,6 +318,7 @@ fn apply_app_actions(
                         &mut player,
                         &mut harness,
                         &mut physics,
+                        &mut model_instances,
                         &mut camera_events,
                     )?;
                 }
@@ -318,6 +338,7 @@ fn apply_app_actions(
                         &mut player,
                         &mut harness,
                         &mut physics,
+                        &mut model_instances,
                         &mut camera_events,
                     )?;
                 }
@@ -369,6 +390,7 @@ fn apply_app_actions(
                         &mut player,
                         &mut harness,
                         &mut physics,
+                        &mut model_instances,
                         &mut camera_events,
                     )?;
                 }
@@ -405,13 +427,20 @@ fn fallback_button_action(id: &str, registry: &PhysicsTestRegistry) -> Option<Ap
     }
 }
 
-fn clear_scene(player: &mut TestPlayer, harness: &mut Harness, physics: &mut PhysicsWorld) {
+fn clear_scene(
+    player: &mut TestPlayer,
+    harness: &mut Harness,
+    physics: &mut PhysicsWorld,
+    model_instances: &mut ModelInstances,
+) {
     player.stop();
     harness.playback_active = false;
     // Body IDs are reused after World::clear. Let the renderer remove old
     // visuals before new bodies with the same IDs are spawned.
     harness.skip_playback = true;
     harness.names.clear();
+    harness.model_names.clear();
+    model_instances.clear();
     physics.clear();
 }
 
@@ -422,10 +451,11 @@ fn begin_test(
     player: &mut TestPlayer,
     harness: &mut Harness,
     physics: &mut PhysicsWorld,
+    model_instances: &mut ModelInstances,
     camera_events: &mut MessageWriter<CameraTransform>,
 ) -> Result<(), String> {
     let gravity = test.scenario.gravity_vector()?;
-    clear_scene(player, harness, physics);
+    clear_scene(player, harness, physics, model_instances);
     physics.gravity = gravity;
     player.start(test.clone())?;
     harness.fixed_dt = player.fixed_dt;
@@ -443,12 +473,16 @@ fn begin_test(
 /// Advance the active test through its ordinary scenario command list.
 /// Immediate setup commands are coalesced; `step` commands are fixed-tick and
 /// never depend on render frame rate in windowed mode.
+#[allow(clippy::too_many_arguments)]
 fn advance_test(
     mut player: ResMut<TestPlayer>,
     mut harness: ResMut<Harness>,
     mut physics: ResMut<PhysicsWorld>,
+    mut model_instances: ResMut<ModelInstances>,
+    mut model_assets: ResMut<ModelAssets>,
     time: Res<Time>,
     mut spawn_events: MessageWriter<SpawnVisual>,
+    mut model_spawn_events: MessageWriter<SpawnModelVisual>,
     mut camera_events: MessageWriter<CameraTransform>,
 ) {
     if harness.done || harness.waiting_for_screenshot {
@@ -479,6 +513,44 @@ fn advance_test(
                     spawn_test_body(&spec, &mut player, &mut physics, &mut spawn_events)?;
                     player.commands.pop_front();
                 }
+                HarnessCommand::SpawnModel(spec) => {
+                    spawn_model_command_with_names(
+                        &spec,
+                        &mut harness.model_names,
+                        &player.names,
+                        &mut physics,
+                        &mut model_assets,
+                        &mut model_instances,
+                        &mut model_spawn_events,
+                    )?;
+                    player.commands.pop_front();
+                }
+                HarnessCommand::Crush(spec) => {
+                    let body = physics
+                        .soft_body_named_mut(&spec.id)
+                        .ok_or_else(|| format!("unknown deformable model '{}'", spec.id))?;
+                    body.apply_radial_displacement(
+                        Vec3::from(spec.center),
+                        spec.radius,
+                        Vec3::from(spec.displacement),
+                        spec.strength,
+                    );
+                    player.commands.pop_front();
+                }
+                HarnessCommand::ScaleDeformation(spec) => {
+                    let body = physics
+                        .soft_body_named_mut(&spec.id)
+                        .ok_or_else(|| format!("unknown deformable model '{}'", spec.id))?;
+                    body.apply_affine_scale(Vec3::from(spec.center), Vec3::from(spec.scale));
+                    player.commands.pop_front();
+                }
+                HarnessCommand::ResetDeformation { id } => {
+                    let body = physics
+                        .soft_body_named_mut(&id)
+                        .ok_or_else(|| format!("unknown deformable model '{id}'"))?;
+                    body.reset();
+                    player.commands.pop_front();
+                }
                 HarnessCommand::SetCamera { position, target } => {
                     if !Vec3::from(position).is_finite() || !Vec3::from(target).is_finite() {
                         return Err("camera position and target must be finite".into());
@@ -496,6 +568,8 @@ fn advance_test(
                     physics.clear();
                     player.names.clear();
                     harness.names.clear();
+                    harness.model_names.clear();
+                    model_instances.clear();
                     player.commands.pop_front();
                     // Do not spawn replacements until the next frame; the
                     // renderer needs a reconciliation pass for the clear.
@@ -631,7 +705,7 @@ fn spawn_test_body(
     physics: &mut PhysicsWorld,
     spawn_events: &mut MessageWriter<SpawnVisual>,
 ) -> Result<(), String> {
-    if player.names.contains_key(&spec.id) {
+    if player.names.contains_key(&spec.id) || physics.soft_body_named(&spec.id).is_some() {
         return Err(format!("duplicate body id '{}'", spec.id));
     }
     let body = spec.build_body()?;

@@ -6,6 +6,7 @@ use crate::{
     Body, BodyId,
     body::apply_impulse,
     collision::{self, Contact},
+    deformation::{SoftBody, SoftBodyId},
     joint::{RevoluteJoint, RevoluteJointId},
 };
 
@@ -17,6 +18,8 @@ use crate::{
 pub struct World {
     bodies: Vec<Option<Body>>,
     next_id: u64,
+    soft_bodies: Vec<Option<SoftBody>>,
+    next_soft_id: u64,
     joints: Vec<Option<RevoluteJoint>>,
     next_joint_id: u64,
     pub gravity: Vec3,
@@ -33,6 +36,8 @@ pub struct World {
     pub broad_phase_cell_size: f32,
     /// Candidate pairs from the most recent broad-phase pass, for diagnostics.
     pub broad_phase_candidate_pairs: usize,
+    /// Contact projections from the most recent soft-body step.
+    pub soft_body_contacts: usize,
     /// Number of fixed calls to [`World::step`], not renderer frames.
     pub tick: u64,
 }
@@ -48,6 +53,8 @@ impl World {
         Self {
             bodies: Vec::new(),
             next_id: 0,
+            soft_bodies: Vec::new(),
+            next_soft_id: 0,
             joints: Vec::new(),
             next_joint_id: 0,
             gravity,
@@ -59,6 +66,7 @@ impl World {
             correction_percent: 0.2,
             broad_phase_cell_size: 2.0,
             broad_phase_candidate_pairs: 0,
+            soft_body_contacts: 0,
             tick: 0,
         }
     }
@@ -73,6 +81,24 @@ impl World {
         body.id = id;
         self.bodies.push(Some(body));
         Ok(id)
+    }
+
+    /// Spawn a renderer-independent deformable body. Soft-body IDs are stable
+    /// for the lifetime of this world and are independent of rigid Body IDs.
+    pub fn spawn_soft_body(&mut self, mut body: SoftBody) -> Result<SoftBodyId, String> {
+        let id = SoftBodyId(self.next_soft_id);
+        self.next_soft_id = self
+            .next_soft_id
+            .checked_add(1)
+            .ok_or_else(|| "soft-body ID space exhausted".to_string())?;
+        body.id = id;
+        self.soft_bodies.push(Some(body));
+        Ok(id)
+    }
+
+    pub fn remove_soft(&mut self, id: SoftBodyId) -> Option<SoftBody> {
+        let index = self.soft_index(id)?;
+        self.soft_bodies[index].take()
     }
 
     pub fn remove(&mut self, id: BodyId) -> Option<Body> {
@@ -92,10 +118,22 @@ impl World {
     pub fn clear(&mut self) {
         self.bodies.clear();
         self.next_id = 0;
+        self.soft_bodies.clear();
+        self.next_soft_id = 0;
         self.joints.clear();
         self.next_joint_id = 0;
         self.broad_phase_candidate_pairs = 0;
+        self.soft_body_contacts = 0;
         self.tick = 0;
+    }
+
+    pub fn get_soft(&self, id: SoftBodyId) -> Option<&SoftBody> {
+        self.soft_bodies.get(self.soft_index(id)?)?.as_ref()
+    }
+
+    pub fn get_soft_mut(&mut self, id: SoftBodyId) -> Option<&mut SoftBody> {
+        let index = self.soft_index(id)?;
+        self.soft_bodies.get_mut(index)?.as_mut()
     }
 
     pub fn get(&self, id: BodyId) -> Option<&Body> {
@@ -117,6 +155,28 @@ impl World {
 
     pub fn bodies_mut(&mut self) -> impl Iterator<Item = &mut Body> {
         self.bodies.iter_mut().flatten()
+    }
+
+    pub fn soft_bodies(&self) -> impl Iterator<Item = &SoftBody> {
+        self.soft_bodies.iter().flatten()
+    }
+
+    pub fn soft_bodies_mut(&mut self) -> impl Iterator<Item = &mut SoftBody> {
+        self.soft_bodies.iter_mut().flatten()
+    }
+
+    pub fn soft_body_named(&self, name: &str) -> Option<&SoftBody> {
+        self.soft_bodies
+            .iter()
+            .flatten()
+            .find(|body| body.name == name)
+    }
+
+    pub fn soft_body_named_mut(&mut self, name: &str) -> Option<&mut SoftBody> {
+        self.soft_bodies
+            .iter_mut()
+            .flatten()
+            .find(|body| body.name == name)
     }
 
     /// Queue a world-space torque for the next call to [`World::step`].
@@ -179,17 +239,36 @@ impl World {
         Ok(id)
     }
 
+    /// Number of rigid bodies. Use [`World::physical_len`] for rigid plus
+    /// deformable bodies.
     pub fn len(&self) -> usize {
         self.bodies.iter().flatten().count()
     }
 
+    pub fn rigid_len(&self) -> usize {
+        self.len()
+    }
+
+    pub fn soft_len(&self) -> usize {
+        self.soft_bodies.iter().flatten().count()
+    }
+
+    pub fn physical_len(&self) -> usize {
+        self.len() + self.soft_len()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.physical_len() == 0
     }
 
     fn index(&self, id: BodyId) -> Option<usize> {
         let index = usize::try_from(id.0).ok()?;
         (index < self.bodies.len() && self.bodies[index].is_some()).then_some(index)
+    }
+
+    fn soft_index(&self, id: SoftBodyId) -> Option<usize> {
+        let index = usize::try_from(id.0).ok()?;
+        (index < self.soft_bodies.len() && self.soft_bodies[index].is_some()).then_some(index)
     }
 
     /// Advance by a caller-provided fixed timestep.
@@ -206,10 +285,47 @@ impl World {
         for _ in 0..substeps {
             self.substep(substep_dt);
         }
+        self.step_soft_bodies(dt);
         for body in self.bodies_mut() {
             body.torque_accumulator = Vec3::ZERO;
         }
         self.tick = self.tick.saturating_add(1);
+    }
+
+    fn step_soft_bodies(&mut self, dt: f32) {
+        let gravity = self.gravity;
+        let rigid: Vec<&Body> = self.bodies.iter().flatten().collect();
+        let mut contacts = 0_usize;
+        for body in self.soft_bodies.iter_mut().flatten() {
+            let stats = body.step(dt, gravity, &rigid);
+            contacts = contacts.saturating_add(stats.contacts);
+        }
+        for body in self.soft_bodies.iter_mut().flatten() {
+            body.begin_soft_collision();
+        }
+
+        // Soft/soft contacts are resolved after the independent solver passes
+        // and followed by a rigid-contact cleanup so they cannot push a body
+        // through the floor. Split borrowing keeps both bodies mutable without
+        // unsafe code or a central particle arena.
+        for i in 0..self.soft_bodies.len() {
+            for j in i + 1..self.soft_bodies.len() {
+                if self.soft_bodies[i].is_none() || self.soft_bodies[j].is_none() {
+                    continue;
+                }
+                let (left, right) = self.soft_bodies.split_at_mut(j);
+                let (Some(a), Some(b)) = (left[i].as_mut(), right[0].as_mut()) else {
+                    continue;
+                };
+                contacts = contacts.saturating_add(a.resolve_soft_collision(b));
+            }
+        }
+        for body in self.soft_bodies.iter_mut().flatten() {
+            body.end_soft_collision();
+            let stats = body.resolve_rigid_contacts(&rigid);
+            contacts = contacts.saturating_add(stats.contacts);
+        }
+        self.soft_body_contacts = contacts;
     }
 
     fn choose_substeps(&self, dt: f32) -> u32 {

@@ -1,9 +1,10 @@
 # Racetral
 
 Racetral is being built as a racing game with a custom, renderer-independent
-physics engine. This repository currently contains the first physics and
-headless-development stage; it does **not** contain gameplay yet. Three visual
-vehicle models are included for future physics and rendering work.
+physics engine. This repository currently contains rigid-body physics, an
+early soft-body deformation stage, and headless development tools; it does
+**not** contain gameplay yet. Three visual vehicle models are included, and
+their GLBs can also be imported and spawned as deformable soft bodies.
 
 ## Quick start
 
@@ -15,11 +16,11 @@ cargo run
 `cargo run` opens the interactive main menu. It currently has three buttons:
 **Free play**, **Sandbox**, and **Tests**. Free play and Sandbox are placeholders;
 Tests is fully implemented. The test browser includes sphere drop, box stack,
-cylinder rolling, the 1,000-cube benchmark, and the four-wheel car rear-torque
-regression. During playback, use the on-screen controls or
-**Space** (pause/resume), **R** (restart), and **Escape** (test list).
-Physics bodies use a shared, mipmapped grid texture while retaining their
-scenario colors, making translation and rotation easier to inspect.
+cylinder rolling, the 1,000-cube benchmark, the four-wheel car rear-torque
+regression, and a three-variant deformation comparison. During playback, use the
+on-screen controls or **Space** (pause/resume), **R** (restart), and **Escape**
+(test list). Physics bodies use a shared, mipmapped grid texture while retaining
+their scenario colors, making translation and rotation easier to inspect.
 
 The physics benchmark and existing scripted scenarios are still available:
 
@@ -37,6 +38,63 @@ an offscreen PNG. Use `--no-render` for a fast physics-only run:
 cargo run -- --no-render --scenario scenarios/physics_sandbox.json \
   --output-dir artifacts/physics-only
 ```
+
+## Deformation and model automation
+
+The deformation scenarios use the same scenario API as the rigid-body tests.
+For example, compare all three solver variants with rendered offscreen images:
+
+```bash
+cargo run --release -- --headless \
+  --scenario scenarios/deformation/variant_comparison.json \
+  --output-dir artifacts/deformation/variants
+```
+
+Flatten pinned models with explicit affine authoring, or run the physics-only
+performance scenario:
+
+```bash
+cargo run --release -- --headless \
+  --scenario scenarios/deformation/model_flattening.json \
+  --output-dir artifacts/deformation/flattening
+cargo run --release -- --no-render \
+  --scenario scenarios/deformation/performance.json \
+  --output-dir artifacts/deformation/performance-scenario
+```
+
+`spawn_model` synchronously imports a GLB and creates a soft body; `crush`,
+`scale_deformation`, `reset_deformation`, and `benchmark_deformation` provide
+authoring and benchmark commands. See [docs/HEADLESS.md](docs/HEADLESS.md) for
+the command schemas and [docs/MODELS.md](docs/MODELS.md) for model coordinates,
+part selection, and rebuilding.
+
+For a release-mode benchmark through the real headless loop, build the binary
+and run the Python driver (rendered offscreen mode is the default):
+
+```bash
+cargo build --release
+python3 tools/benchmark_deformation.py \
+  --binary target/release/racetral \
+  --counts 1 4 8 16 \
+  --variants vbd_mesh particle_xpbd shape_matching \
+  --model classic_coupe \
+  --frames 30 \
+  --output artifacts/deformation/performance-render.json
+```
+
+Add `--no-render` for a physics/update-only run and choose a different
+`--output` path. **Rendered FPS must be measured separately**: the scenario
+benchmark's `step_ms` and a `--no-render` run are not rendered frame-rate
+measurements. On the recorded test machine, the common 60 Hz screening count
+across all supplied models and variants was 32 no-render instances and 4
+rendered offscreen instances (the aircraft reached 8 rendered for every
+variant). See
+[docs/PHYSICS.md](docs/PHYSICS.md) for the hardware, settings, per-variant
+results, and raw report paths.
+
+All output under `artifacts/` is gitignored, including JSON snapshots, PNGs,
+and benchmark JSON. Use those files as local diagnostics rather than source
+fixtures.
 
 ## Menu and headless automation
 
@@ -60,31 +118,46 @@ See [docs/HEADLESS.md](docs/HEADLESS.md) for the complete JSON control API and
 
 The original Blender/GLB models are a rounded classic coupe, a light aircraft,
 and an exposed-tube buggy. They include simple interiors and embedded PBR
-textures, but no gameplay or physics bindings. See [docs/MODELS.md](docs/MODELS.md)
-for spawn roots, coordinates, part names, and rebuild commands.
+textures. The synchronous importer works in both rendered and `--no-render`
+runs, and `spawn_model` can automatically tessellate and bind the imported
+mesh for deformation. There is still no gameplay or complete vehicle
+controller. See [docs/MODELS.md](docs/MODELS.md) for spawn roots, coordinates,
+part names, deformation behavior, and rebuild commands.
 
 ## Layout
 
-- `crates/physics`: pure Rust rigid-body world, shapes, collision detection,
-  spatial-hash broad phase, revolute joints, queued torque, and the
-  sequential-impulse solver. It has no Bevy dependency.
+- `crates/physics`: pure Rust rigid-body and soft-body world, shapes, collision
+  detection, spatial-hash broad phase, revolute joints, queued torque, deformation
+  solvers, and the sequential-impulse/position-based solvers. It has no Bevy
+  dependency.
 - `src/app.rs`: main menu, test registry/browser, playback, and shared button
   actions.
-- `src/test_defs.rs`: programmatic cube-benchmark and car test scenes.
-- `src/harness.rs`: scenario commands, headless navigation, JSON snapshots,
-  and screenshot capture.
-- `src/physics.rs`: Bevy resource owning the physics world.
+- `src/test_defs.rs`: programmatic cube-benchmark, car, and deformation scenes.
+- `src/harness.rs`: scenario commands, headless navigation, GLB model spawning,
+  JSON snapshots, and screenshot capture.
+- `src/physics.rs`: Bevy resource owning the physics world and model/template
+  caches.
+- `src/model.rs`: synchronous, renderer-independent GLB import.
+- `src/model_rendering.rs`: material-grouped rendering of deformed model meshes.
 - `src/rendering.rs`: windowed/offscreen cameras, lights, meshes, and transform
   sync.
 - `scenarios`: reproducible physics scenes and headless menu automation.
+- `scenarios/deformation`: impact, model-flattening, variant-comparison, and
+  performance scenarios.
 - `scenarios/tests`: built-in visual physics tests loaded by the test browser.
 - `assets/models`: editable Blender vehicle sources, self-contained GLB exports,
   PBR textures, and the generated spawn manifest.
 - `tools/modeling`: reproducible Blender modeling, texture, showroom, and GLB
   validation scripts.
+- `tools/benchmark_deformation.py`: release-mode deformation benchmark driver.
+- `tools/report_deformation.py`: combines benchmark arrays into raw tables and
+  a conservative 60 Hz screening summary.
 
-The initial shapes are boxes, spheres, capsules, and cylinders. Static and
+The initial rigid shapes are boxes, spheres, capsules, and cylinders. Static and
 dynamic bodies support mass, friction, restitution, damping, gravity scale,
-position, rotation, and initial linear/angular velocity. See
-[docs/PHYSICS.md](docs/PHYSICS.md) for solver details, rolling and cube
-regression tests, and known limitations.
+position, rotation, and initial linear/angular velocity. Soft bodies additionally
+support three renderer-independent deformation variants, automatic particle
+layouts and vertex bindings, a separate collision LOD, and explicit crush/scale/
+reset authoring. See [docs/PHYSICS.md](docs/PHYSICS.md) for solver details,
+regression tests, benchmark commands, limitations, and the measured results
+section.
