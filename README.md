@@ -2,7 +2,8 @@
 
 Racetral is being built as a racing game with a custom, renderer-independent
 physics engine. This repository currently contains the first physics and
-headless-development stage; it does **not** contain cars or gameplay yet.
+headless-development stage; it does **not** contain gameplay yet. Three visual
+vehicle models are included for future physics and rendering work.
 
 ## Quick start
 
@@ -55,6 +56,13 @@ emit `screenshot_skipped` events instead of writing images.
 See [docs/HEADLESS.md](docs/HEADLESS.md) for the complete JSON control API and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module boundaries.
 
+## Visual vehicle assets
+
+The original Blender/GLB models are a rounded classic coupe, a light aircraft,
+and an exposed-tube buggy. They include simple interiors and embedded PBR
+textures, but no gameplay or physics bindings. See [docs/MODELS.md](docs/MODELS.md)
+for spawn roots, coordinates, part names, and rebuild commands.
+
 ## Layout
 
 - `crates/physics`: pure Rust rigid-body world, shapes, collision detection,
@@ -70,6 +78,10 @@ See [docs/HEADLESS.md](docs/HEADLESS.md) for the complete JSON control API and
   sync.
 - `scenarios`: reproducible physics scenes and headless menu automation.
 - `scenarios/tests`: built-in visual physics tests loaded by the test browser.
+- `assets/models`: editable Blender vehicle sources, self-contained GLB exports,
+  PBR textures, and the generated spawn manifest.
+- `tools/modeling`: reproducible Blender modeling, texture, showroom, and GLB
+  validation scripts.
 
 The initial shapes are boxes, spheres, capsules, and cylinders. Static and
 dynamic bodies support mass, friction, restitution, damping, gravity scale,

@@ -2,4 +2,7 @@
 /docs/papers
 /artifacts
 /screenshots
+__pycache__/
+*.py[cod]
+*.blend1
 .DS_Store

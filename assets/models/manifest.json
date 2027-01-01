@@ -1,0 +1,94 @@
+{
+  "coordinate_convention": {
+    "blender": "+Y forward, +Z up",
+    "gltf": "-Z forward, +Y up",
+    "origin": "ground center between the wheels"
+  },
+  "models": [
+    {
+      "id": "classic_coupe",
+      "blend": "assets/models/classic_coupe.blend",
+      "glb": "assets/models/classic_coupe.glb",
+      "root_node": "ROOT_classic_coupe",
+      "forward_gltf": "-Z",
+      "up_gltf": "+Y",
+      "units": "meters",
+      "triangles": 31112,
+      "vertices": 47788,
+      "nodes": 205,
+      "meshes": 197,
+      "materials": 14,
+      "embedded_images": 17,
+      "dimensions_gltf_xyz": [
+        2.13,
+        1.5224,
+        3.91
+      ],
+      "ground_clearance_gltf_y": 0.0,
+      "wheel_nodes": [
+        "WHEEL_F_L",
+        "WHEEL_F_R",
+        "WHEEL_R_L",
+        "WHEEL_R_R"
+      ],
+      "propeller_nodes": []
+    },
+    {
+      "id": "light_aircraft",
+      "blend": "assets/models/light_aircraft.blend",
+      "glb": "assets/models/light_aircraft.glb",
+      "root_node": "ROOT_light_aircraft",
+      "forward_gltf": "-Z",
+      "up_gltf": "+Y",
+      "units": "meters",
+      "triangles": 13064,
+      "vertices": 16048,
+      "nodes": 113,
+      "meshes": 105,
+      "materials": 13,
+      "embedded_images": 17,
+      "dimensions_gltf_xyz": [
+        8.17,
+        1.9801,
+        6.59
+      ],
+      "ground_clearance_gltf_y": 0.0,
+      "wheel_nodes": [
+        "WHEEL_MAIN_L",
+        "WHEEL_MAIN_R",
+        "WHEEL_NOSE"
+      ],
+      "propeller_nodes": [
+        "PROPELLER"
+      ]
+    },
+    {
+      "id": "tube_buggy",
+      "blend": "assets/models/tube_buggy.blend",
+      "glb": "assets/models/tube_buggy.glb",
+      "root_node": "ROOT_tube_buggy",
+      "forward_gltf": "-Z",
+      "up_gltf": "+Y",
+      "units": "meters",
+      "triangles": 35228,
+      "vertices": 53212,
+      "nodes": 236,
+      "meshes": 227,
+      "materials": 13,
+      "embedded_images": 20,
+      "dimensions_gltf_xyz": [
+        2.3009,
+        1.6798,
+        3.5969
+      ],
+      "ground_clearance_gltf_y": 0.0,
+      "wheel_nodes": [
+        "WHEEL_FRONT_L",
+        "WHEEL_FRONT_R",
+        "WHEEL_REAR_L",
+        "WHEEL_REAR_R"
+      ],
+      "propeller_nodes": []
+    }
+  ]
+}
