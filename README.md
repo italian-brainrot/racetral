@@ -14,7 +14,8 @@ cargo run
 `cargo run` opens the interactive main menu. It currently has three buttons:
 **Free play**, **Sandbox**, and **Tests**. Free play and Sandbox are placeholders;
 Tests is fully implemented. The test browser includes sphere drop, box stack,
-and cylinder rolling scenarios. During playback, use the on-screen controls or
+cylinder rolling, the 1,000-cube benchmark, and the four-wheel car rear-torque
+regression. During playback, use the on-screen controls or
 **Space** (pause/resume), **R** (restart), and **Escape** (test list).
 
 The physics benchmark and existing scripted scenarios are still available:
@@ -59,6 +60,7 @@ See [docs/HEADLESS.md](docs/HEADLESS.md) for the complete JSON control API and
   sequential-impulse solver. It has no Bevy dependency.
 - `src/app.rs`: main menu, test registry/browser, playback, and shared button
   actions.
+- `src/test_defs.rs`: programmatic cube-benchmark and car test scenes.
 - `src/harness.rs`: scenario commands, headless navigation, JSON snapshots,
   and screenshot capture.
 - `src/physics.rs`: Bevy resource owning the physics world.

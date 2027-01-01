@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     fs,
+    time::{Duration, Instant},
 };
 
 use bevy::{
@@ -15,9 +16,13 @@ use serde_json::json;
 
 use crate::{
     action::AppAction,
-    harness::{Harness, HarnessCommand, Scenario, SpawnCommand, emit, run_harness, snapshot_json},
+    harness::{
+        Harness, HarnessCommand, Scenario, SpawnCommand, apply_step_torques, emit, run_harness,
+        snapshot_json,
+    },
     physics::PhysicsWorld,
     rendering::{CameraPose, CameraTransform, OffscreenTarget, RenderConfig, SpawnVisual},
+    test_defs,
 };
 
 const BACKGROUND: Color = Color::srgb(0.035, 0.045, 0.065);
@@ -84,6 +89,8 @@ pub struct PhysicsTest {
     pub name: String,
     pub description: String,
     pub scenario: Scenario,
+    /// Measure physics-only step timings and emit a benchmark summary.
+    pub benchmark: bool,
 }
 
 #[derive(Resource)]
@@ -125,8 +132,23 @@ impl PhysicsTestRegistry {
                 name: name.to_string(),
                 description: description.to_string(),
                 scenario,
+                benchmark: false,
             });
         }
+        tests.push(PhysicsTest {
+            id: "cube-benchmark".to_string(),
+            name: "Cube benchmark".to_string(),
+            description: "1,000 cubes: a 60-step broad-phase and contact benchmark.".to_string(),
+            scenario: test_defs::cube_benchmark_scenario(),
+            benchmark: true,
+        });
+        tests.push(PhysicsTest {
+            id: "car".to_string(),
+            name: "Car rear-wheel drive".to_string(),
+            description: "Four-wheel rear-torque and joint stability test.".to_string(),
+            scenario: test_defs::car_scenario(),
+            benchmark: false,
+        });
         Ok(Self { tests })
     }
 
@@ -149,6 +171,8 @@ pub struct TestPlayer {
     pub fixed_dt: f32,
     pub paused: bool,
     pub completed: bool,
+    pub benchmark_elapsed: Duration,
+    pub benchmark_steps: u64,
     accumulator: f32,
 }
 
@@ -160,6 +184,8 @@ impl TestPlayer {
         self.names.clear();
         self.paused = false;
         self.completed = false;
+        self.benchmark_elapsed = Duration::ZERO;
+        self.benchmark_steps = 0;
         self.accumulator = 0.0;
         self.current = Some(test);
         Ok(())
@@ -171,6 +197,8 @@ impl TestPlayer {
         self.names.clear();
         self.paused = false;
         self.completed = false;
+        self.benchmark_elapsed = Duration::ZERO;
+        self.benchmark_steps = 0;
         self.accumulator = 0.0;
     }
 }
@@ -442,14 +470,7 @@ fn advance_test(
         let mut steps_this_frame = 0_u32;
         loop {
             let Some(command) = player.commands.front().cloned() else {
-                player.completed = true;
-                player.paused = true;
-                harness.playback_active = false;
-                emit(json!({
-                    "type": "test_completed",
-                    "test": player.current.as_ref().map(|test| test.id.clone()),
-                    "tick": physics.tick,
-                }));
+                finish_test(&mut player, &mut harness, &physics)?;
                 return Ok(());
             };
 
@@ -481,7 +502,17 @@ fn advance_test(
                     emit(json!({"type": "cleared"}));
                     break;
                 }
-                HarnessCommand::Step { ticks } => {
+                HarnessCommand::AddRevoluteJoint(spec) => {
+                    let joint = spec.add(&player.names, &mut physics)?;
+                    player.commands.pop_front();
+                    emit(json!({
+                        "type": "joint_added",
+                        "id": joint.get(),
+                        "body_a": spec.body_a,
+                        "body_b": spec.body_b,
+                    }));
+                }
+                HarnessCommand::Step { ticks, torques } => {
                     if ticks == 0 {
                         player.commands.pop_front();
                         continue;
@@ -492,9 +523,16 @@ fn advance_test(
                     if !harness.headless {
                         player.accumulator -= player.fixed_dt;
                     }
+                    apply_step_torques(&torques, &player.names, &mut physics)?;
+                    let benchmark = player.current.as_ref().is_some_and(|test| test.benchmark);
+                    let step_start = benchmark.then(Instant::now);
                     physics.step(player.fixed_dt);
+                    if let Some(start) = step_start {
+                        player.benchmark_elapsed += start.elapsed();
+                        player.benchmark_steps += 1;
+                    }
                     steps_this_frame += 1;
-                    if let Some(HarnessCommand::Step { ticks }) = player.commands.front_mut() {
+                    if let Some(HarnessCommand::Step { ticks, .. }) = player.commands.front_mut() {
                         *ticks = ticks.saturating_sub(1);
                         if *ticks == 0 {
                             player.commands.pop_front();
@@ -516,14 +554,7 @@ fn advance_test(
                 }
                 HarnessCommand::Quit => {
                     player.commands.pop_front();
-                    player.completed = true;
-                    player.paused = true;
-                    harness.playback_active = false;
-                    emit(json!({
-                        "type": "test_completed",
-                        "test": player.current.as_ref().map(|test| test.id.clone()),
-                        "tick": physics.tick,
-                    }));
+                    finish_test(&mut player, &mut harness, &physics)?;
                     break;
                 }
                 HarnessCommand::Screenshot { .. } => {
@@ -548,6 +579,52 @@ fn advance_test(
     }
 }
 
+fn finish_test(
+    player: &mut TestPlayer,
+    harness: &mut Harness,
+    physics: &PhysicsWorld,
+) -> Result<(), String> {
+    player.completed = true;
+    player.paused = true;
+    harness.playback_active = false;
+    let test_id = player.current.as_ref().map(|test| test.id.clone());
+    emit(json!({
+        "type": "test_completed",
+        "test": test_id,
+        "tick": physics.tick,
+    }));
+
+    if player.current.as_ref().is_some_and(|test| test.benchmark) {
+        let steps = player.benchmark_steps;
+        let elapsed_ms = player.benchmark_elapsed.as_secs_f64() * 1000.0;
+        let ms_per_step = if steps > 0 {
+            elapsed_ms / steps as f64
+        } else {
+            0.0
+        };
+        let finite = physics.bodies().all(|body| {
+            body.position.is_finite()
+                && body.rotation.is_finite()
+                && body.linear_velocity.is_finite()
+                && body.angular_velocity.is_finite()
+        });
+        emit(json!({
+            "type": "benchmark_complete",
+            "test": test_id,
+            "steps": steps,
+            "body_count": physics.len(),
+            "elapsed_ms": elapsed_ms,
+            "ms_per_step": ms_per_step,
+            "broad_phase_candidate_pairs": physics.broad_phase_candidate_pairs,
+            "finite": finite,
+        }));
+        if !finite {
+            return Err("benchmark produced a non-finite body state".into());
+        }
+    }
+    Ok(())
+}
+
 fn spawn_test_body(
     spec: &SpawnCommand,
     player: &mut TestPlayer,
@@ -568,11 +645,13 @@ fn spawn_test_body(
         shape,
         color,
     });
-    emit(json!({
-        "type": "spawned",
-        "id": name,
-        "body_id": body_id.get(),
-    }));
+    if !player.current.as_ref().is_some_and(|test| test.benchmark) {
+        emit(json!({
+            "type": "spawned",
+            "id": name,
+            "body_id": body_id.get(),
+        }));
+    }
     Ok(())
 }
 
@@ -806,57 +885,70 @@ fn sync_ui(
                         )
                     ],
                 ));
-                parent.spawn((
+                // Keep the controls and help in one bottom group. With three
+                // direct children, SpaceBetween would put the controls across
+                // the middle of the simulation and hide the test subject.
+                let mut bottom = parent.spawn((
                     Node {
                         width: percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
                         padding: UiRect::all(px(18.0)),
-                        justify_content: JustifyContent::Center,
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.025, 0.035, 0.055, 0.88)),
-                    children![
-                        sized_button_bundle(
-                            "pause",
-                            "Pause / resume",
-                            AppAction::TogglePause,
-                            210.0,
-                            52.0,
-                            20.0
-                        ),
-                        sized_button_bundle(
-                            "restart",
-                            "Restart",
-                            AppAction::Restart,
-                            210.0,
-                            52.0,
-                            20.0
-                        ),
-                        sized_button_bundle(
-                            "test_list",
-                            "Tests",
-                            AppAction::Back,
-                            210.0,
-                            52.0,
-                            20.0,
-                        ),
-                        sized_button_bundle(
-                            "menu",
-                            "Main menu",
-                            AppAction::ShowMainMenu,
-                            210.0,
-                            52.0,
-                            20.0
-                        )
-                    ],
                 ));
-                parent.spawn((
-                    Text::new("Space pause  R restart  Esc tests"),
-                    TextFont {
-                        font_size: FontSize::Px(16.0),
-                        ..default()
-                    },
-                    TextColor(MUTED_TEXT),
-                ));
+                bottom.with_children(|bottom| {
+                    bottom.spawn((
+                        Node {
+                            width: percent(100.0),
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                        children![
+                            sized_button_bundle(
+                                "pause",
+                                "Pause / resume",
+                                AppAction::TogglePause,
+                                210.0,
+                                52.0,
+                                20.0
+                            ),
+                            sized_button_bundle(
+                                "restart",
+                                "Restart",
+                                AppAction::Restart,
+                                210.0,
+                                52.0,
+                                20.0
+                            ),
+                            sized_button_bundle(
+                                "test_list",
+                                "Tests",
+                                AppAction::Back,
+                                210.0,
+                                52.0,
+                                20.0,
+                            ),
+                            sized_button_bundle(
+                                "menu",
+                                "Main menu",
+                                AppAction::ShowMainMenu,
+                                210.0,
+                                52.0,
+                                20.0
+                            )
+                        ],
+                    ));
+                    bottom.spawn((
+                        Text::new("Space pause  R restart  Esc tests"),
+                        TextFont {
+                            font_size: FontSize::Px(16.0),
+                            ..default()
+                        },
+                        TextColor(MUTED_TEXT),
+                    ));
+                });
             });
         }
     }
@@ -874,9 +966,22 @@ fn update_playback_labels(
     } else {
         "running"
     };
+    let benchmark = player.current.as_ref().is_some_and(|test| test.benchmark);
+    let ms_per_step = if player.benchmark_steps > 0 {
+        player.benchmark_elapsed.as_secs_f64() * 1000.0 / player.benchmark_steps as f64
+    } else {
+        0.0
+    };
     for (mut text, tick_label) in &mut labels {
         if tick_label.is_some() {
-            text.0 = format!("tick {} | {status}", physics.tick);
+            text.0 = if benchmark {
+                format!(
+                    "tick {} | {status} | {ms_per_step:.3} ms/step",
+                    physics.tick
+                )
+            } else {
+                format!("tick {} | {status}", physics.tick)
+            };
         }
     }
 }

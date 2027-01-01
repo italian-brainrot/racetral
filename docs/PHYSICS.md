@@ -64,9 +64,12 @@ The broad phase reports its most recent candidate count as
 accuracy guarantee.
 
 The interactive Tests menu also exposes visual versions of sphere settling,
-box stacking, and cylinder rolling in `scenarios/tests/`. These use the same
-physics world and scenario commands as the headless harness; they are not a
-separate rendering-only simulation.
+box stacking, and cylinder rolling in `scenarios/tests/`, plus the 1,000-cube
+benchmark and four-wheel car regression generated in `src/test_defs.rs`.
+These use the same physics world and scenario commands as the headless
+harness; they are not a separate rendering-only simulation. The car scenario
+uses revolute joints and per-step torque just like `tests/vehicle.rs`, and the
+cube menu entry reports benchmark timing and broad-phase diagnostics.
 
 The next physics iterations should focus on rotated/stacked body regression
 tests, warm starting, sleeping, CCD, and then the vehicle-specific contact

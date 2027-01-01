@@ -34,8 +34,10 @@ entities and copies transforms after physics commands have run.
 
 `src/action.rs` defines the actions shared by mouse buttons and headless
 commands. `src/app.rs` owns screen state, the built-in test registry, and
-`TestPlayer`. Both input paths eventually apply the same `AppAction`, so menu
-navigation and playback do not have separate headless implementations.
+`TestPlayer`. `src/test_defs.rs` generates the large cube benchmark and the
+jointed car scenes from the same parameters as their Rust regressions. Both
+input paths eventually apply the same `AppAction`, so menu navigation and
+playback do not have separate headless implementations.
 
 This separation is intentional: a future session can replace broad phase,
 narrow phase, contact solving, sleeping, CCD, or soft-body code without changing

@@ -13,7 +13,7 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-use racetral_physics::{Body, BodyId, Quat, Shape, Vec3, World};
+use racetral_physics::{Body, BodyId, Quat, RevoluteJointId, Shape, Vec3, World};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -78,9 +78,13 @@ impl Scenario {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HarnessCommand {
     Spawn(SpawnCommand),
+    AddRevoluteJoint(RevoluteJointSpec),
     Step {
         #[serde(default = "default_step_ticks")]
         ticks: u32,
+        /// Torques applied before each fixed step in this command.
+        #[serde(default)]
+        torques: Vec<TorqueSpec>,
     },
     Snapshot {
         path: Option<PathBuf>,
@@ -124,6 +128,66 @@ pub enum HarnessCommand {
 
 fn default_step_ticks() -> u32 {
     1
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TorqueSpec {
+    /// Scenario body ID to torque.
+    pub body: String,
+    /// World-space torque in Newton metres.
+    pub torque: [f32; 3],
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RevoluteJointSpec {
+    pub body_a: String,
+    pub body_b: String,
+    /// Anchor in body A's local coordinates.
+    pub anchor_a_local: [f32; 3],
+    /// Anchor in body B's local coordinates.
+    pub anchor_b_local: [f32; 3],
+    /// Axle in body A's local coordinates.
+    pub axis_a_local: [f32; 3],
+    /// Axle in body B's local coordinates.
+    pub axis_b_local: [f32; 3],
+}
+
+impl RevoluteJointSpec {
+    pub(crate) fn add(
+        &self,
+        names: &HashMap<String, BodyId>,
+        physics: &mut PhysicsWorld,
+    ) -> Result<RevoluteJointId, String> {
+        let body_a = resolve_body_id(names, &self.body_a)?;
+        let body_b = resolve_body_id(names, &self.body_b)?;
+        physics.add_revolute_joint(
+            body_a,
+            body_b,
+            Vec3::from(self.anchor_a_local),
+            Vec3::from(self.anchor_b_local),
+            Vec3::from(self.axis_a_local),
+            Vec3::from(self.axis_b_local),
+        )
+    }
+}
+
+fn resolve_body_id(names: &HashMap<String, BodyId>, name: &str) -> Result<BodyId, String> {
+    names
+        .get(name)
+        .copied()
+        .ok_or_else(|| format!("unknown body id '{name}'"))
+}
+
+pub(crate) fn apply_step_torques(
+    torques: &[TorqueSpec],
+    names: &HashMap<String, BodyId>,
+    physics: &mut PhysicsWorld,
+) -> Result<(), String> {
+    for spec in torques {
+        let body = resolve_body_id(names, &spec.body)?;
+        physics.apply_torque(body, Vec3::from(spec.torque))?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -381,6 +445,8 @@ pub fn snapshot_json(world: &World) -> Value {
     json!({
         "scenario": "physics",
         "tick": world.tick,
+        "body_count": world.len(),
+        "broad_phase_candidate_pairs": world.broad_phase_candidate_pairs,
         "gravity": vec_array(world.gravity),
         "bodies": bodies,
     })
@@ -488,8 +554,18 @@ pub(crate) fn run_harness(
                     "body_id": body_id.get(),
                 }));
             }
-            HarnessCommand::Step { ticks } => {
+            HarnessCommand::AddRevoluteJoint(spec) => {
+                let joint = spec.add(&harness.names, &mut physics)?;
+                emit(json!({
+                    "type": "joint_added",
+                    "id": joint.get(),
+                    "body_a": spec.body_a,
+                    "body_b": spec.body_b,
+                }));
+            }
+            HarnessCommand::Step { ticks, torques } => {
                 for _ in 0..ticks {
+                    apply_step_torques(&torques, &harness.names, &mut physics)?;
                     physics.step(harness.fixed_dt);
                 }
                 emit(json!({

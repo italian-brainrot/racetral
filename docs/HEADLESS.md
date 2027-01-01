@@ -116,9 +116,16 @@ It is visual data and is not stored in the physics body.
 
 - `spawn`: create a body and its visual. `id` must be unique during the current
   scenario; it is also the name in snapshots.
-- `step`: advance exactly `ticks` fixed physics steps (default `1`). In a
-  legacy scripted scenario this is immediate; in a test player it is paced by
+- `step`: advance exactly `ticks` fixed physics steps (default `1`). An
+  optional `torques` array applies world-space torques before every step:
+  `{"body": "wheel-0", "torque": [0, 0, -1000]}`. Multiple entries for one
+  body accumulate, which is useful for motor reaction torques. In a legacy
+  scripted scenario steps are immediate; in a test player they are paced by
   the playback clock.
+- `add_revolute_joint`: connect two scenario bodies using `body_a`, `body_b`,
+  `anchor_a_local`, `anchor_b_local`, `axis_a_local`, and `axis_b_local`.
+  Anchors and axes use each body's local coordinates, matching the physics
+  API. Joints are solved by the same world as contacts and torque.
 - `snapshot`: emit the current state as JSON. Optional `path` also writes a
   pretty-printed JSON file.
 - `screenshot`: capture the offscreen camera to `path` (for example `frame.png`)
@@ -152,10 +159,21 @@ These commands drive the same actions as the on-screen buttons:
   at a chosen simulation time.
 - `quit`: finish the headless scenario.
 
-Built-in test IDs are `sphere-drop`, `box-stack`, and `cylinder-rolling`.
-Test definitions live in `scenarios/tests/` and contain scene/setup commands
-and `step` commands. Screenshots and application navigation belong in the
-outer automation scenario, not in a test definition.
+Built-in test IDs are `sphere-drop`, `box-stack`, `cylinder-rolling`,
+`cube-benchmark`, and `car`. The first three definitions live in
+`scenarios/tests/`; the cube lattice and car are generated programmatically in
+`src/test_defs.rs` to avoid thousands of repetitive JSON entries and to mirror
+the standalone physics regressions. Test definitions contain scene/setup
+commands and `step` commands. Screenshots and application navigation belong
+in the outer automation scenario, not in a test definition.
+
+The cube benchmark runs the same 10 × 10 × 10 lattice for 60 fixed steps. In
+addition to the usual playback events, it emits `benchmark_complete` with
+`steps`, `body_count`, `elapsed_ms`, `ms_per_step`,
+`broad_phase_candidate_pairs`, and `finite`. A non-finite result fails the
+run. Snapshots also include `body_count` and the latest broad-phase candidate
+count. The car test runs the four-wheel rear-torque regression for 360 ticks,
+including revolute joints and reaction torques.
 
 In windowed mode, playback uses a fixed-timestep accumulator and follows the
 frame clock. In the manually pumped headless loop, each playback frame advances
@@ -196,6 +214,7 @@ commands, include `quit` explicitly.
    ```bash
    cargo test --test headless_smoke menu_scenario_captures_pngs -- --ignored
    cargo test --test headless_smoke offscreen_scenario_captures_a_png -- --ignored
+   cargo test --test headless_smoke cube_and_car_tests_capture_pngs -- --ignored
    ```
 
 All control and capture happens through this in-engine API; no external window
