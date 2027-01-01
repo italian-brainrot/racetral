@@ -18,9 +18,10 @@ scenarios / future gameplay
 ```
 
 `racetral-physics` does not depend on Bevy, ECS entities, windows, assets, or
-render targets. Its public API is `World`, `Body`, `BodyId`, `Shape`, `Vec3`,
-and `Quat`. A frontend decides when to call `World::step`; rendering only reads
-body state.
+render targets. Its public API is `World`, `Body`, `BodyId`, `RevoluteJointId`,
+`Shape`, `Vec3`, and `Quat`. A frontend decides when to call `World::step`;
+rendering only reads body state. `World::add_revolute_joint` connects rigid bodies with a free axle
+spin, and `World::apply_torque` queues world-space torque for a fixed step.
 
 The Bevy adapter in `src/physics.rs` owns the world as a resource. Visual
 entities have a `BodyVisual` component containing a `BodyId`; they are not the
@@ -47,6 +48,7 @@ asynchronous.
 
 ## Gameplay boundary
 
-There is deliberately no vehicle, race, career, or gameplay system in this
-stage. Future gameplay code should issue physics operations through the world
-API and should not put simulation state in rendering components.
+There is deliberately no complete vehicle, race, career, or gameplay system in
+this stage. Revolute joints and torque are physics primitives, not a vehicle
+abstraction. Future gameplay code should issue physics operations through the
+world API and should not put simulation state in rendering components.

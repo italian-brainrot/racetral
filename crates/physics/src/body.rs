@@ -1,4 +1,4 @@
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 
 use crate::Shape;
 
@@ -40,6 +40,8 @@ pub struct Body {
     pub is_static: bool,
     pub(crate) inv_mass: f32,
     pub(crate) inv_inertia_local: Vec3,
+    /// Torque queued by [`crate::World::apply_torque`] for the next fixed step.
+    pub(crate) torque_accumulator: Vec3,
 }
 
 impl Body {
@@ -79,6 +81,7 @@ impl Body {
             is_static: false,
             inv_mass: mass.recip(),
             inv_inertia_local,
+            torque_accumulator: Vec3::ZERO,
         })
     }
 
@@ -112,6 +115,7 @@ impl Body {
             is_static: true,
             inv_mass: 0.0,
             inv_inertia_local: Vec3::ZERO,
+            torque_accumulator: Vec3::ZERO,
         })
     }
 
@@ -144,6 +148,7 @@ impl Body {
             self.inv_inertia_local = Vec3::ZERO;
             self.linear_velocity = Vec3::ZERO;
             self.angular_velocity = Vec3::ZERO;
+            self.torque_accumulator = Vec3::ZERO;
         } else {
             if self.mass <= 0.0 {
                 self.mass = 1.0;
@@ -191,14 +196,36 @@ impl Body {
         if !self.linear_velocity.is_finite() || !self.angular_velocity.is_finite() {
             return Err("body velocity must be finite".into());
         }
+        if !self.torque_accumulator.is_finite() {
+            return Err("body torque accumulator must be finite".into());
+        }
         Ok(())
     }
 
-    pub(crate) fn world_inverse_inertia(&self) -> glam::Mat3 {
+    pub(crate) fn world_inverse_inertia(&self) -> Mat3 {
         if self.is_static {
             return glam::Mat3::ZERO;
         }
         let rotation = glam::Mat3::from_quat(self.rotation);
-        rotation * glam::Mat3::from_diagonal(self.inv_inertia_local) * rotation.transpose()
+        rotation * Mat3::from_diagonal(self.inv_inertia_local) * rotation.transpose()
     }
+}
+
+/// Apply an equal-and-opposite pair of linear impulses at two body points.
+///
+/// This is shared by contact and joint solvers so both use exactly the same
+/// angular-velocity and inverse-inertia conventions.
+pub(crate) fn apply_impulse(
+    a: &mut Body,
+    b: &mut Body,
+    r_a: Vec3,
+    r_b: Vec3,
+    impulse: Vec3,
+    inv_inertia_a: Mat3,
+    inv_inertia_b: Mat3,
+) {
+    a.linear_velocity -= impulse * a.inv_mass;
+    b.linear_velocity += impulse * b.inv_mass;
+    a.angular_velocity -= inv_inertia_a * r_a.cross(impulse);
+    b.angular_velocity += inv_inertia_b * r_b.cross(impulse);
 }

@@ -6,10 +6,12 @@
 
 mod body;
 mod collision;
+mod joint;
 mod shape;
 mod world;
 
 pub use body::{Body, BodyId};
+pub use joint::RevoluteJointId;
 pub use shape::Shape;
 pub use world::World;
 

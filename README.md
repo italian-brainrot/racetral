@@ -28,8 +28,8 @@ See [docs/HEADLESS.md](docs/HEADLESS.md) for the JSON control API and
 ## Layout
 
 - `crates/physics`: pure Rust rigid-body world, shapes, collision detection,
-  spatial-hash broad phase, and the sequential-impulse solver. It has no Bevy
-  dependency.
+  spatial-hash broad phase, revolute joints, queued torque, and the
+  sequential-impulse solver. It has no Bevy dependency.
 - `src/physics.rs`: Bevy resource owning the physics world.
 - `src/rendering.rs`: offscreen camera, lights, meshes, and transform sync.
 - `src/harness.rs`: scenario commands, JSON snapshots, and screenshot capture.

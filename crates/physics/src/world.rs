@@ -4,7 +4,9 @@ use glam::{Mat3, Quat, Vec3};
 
 use crate::{
     Body, BodyId,
+    body::apply_impulse,
     collision::{self, Contact},
+    joint::{RevoluteJoint, RevoluteJointId},
 };
 
 /// Renderer-independent rigid-body world.
@@ -15,6 +17,8 @@ use crate::{
 pub struct World {
     bodies: Vec<Option<Body>>,
     next_id: u64,
+    joints: Vec<Option<RevoluteJoint>>,
+    next_joint_id: u64,
     pub gravity: Vec3,
     /// Minimum number of solver substeps per call to [`World::step`].
     pub base_substeps: u32,
@@ -44,6 +48,8 @@ impl World {
         Self {
             bodies: Vec::new(),
             next_id: 0,
+            joints: Vec::new(),
+            next_joint_id: 0,
             gravity,
             base_substeps: 4,
             max_substeps: 64,
@@ -71,12 +77,23 @@ impl World {
 
     pub fn remove(&mut self, id: BodyId) -> Option<Body> {
         let index = self.index(id)?;
-        self.bodies[index].take()
+        let body = self.bodies[index].take();
+        for slot in &mut self.joints {
+            if slot
+                .as_ref()
+                .is_some_and(|joint| joint.body_a == id || joint.body_b == id)
+            {
+                *slot = None;
+            }
+        }
+        body
     }
 
     pub fn clear(&mut self) {
         self.bodies.clear();
         self.next_id = 0;
+        self.joints.clear();
+        self.next_joint_id = 0;
         self.broad_phase_candidate_pairs = 0;
         self.tick = 0;
     }
@@ -102,6 +119,66 @@ impl World {
         self.bodies.iter_mut().flatten()
     }
 
+    /// Queue a world-space torque for the next call to [`World::step`].
+    ///
+    /// The torque is integrated over every substep of that fixed step. For a
+    /// motor between two bodies, queue the torque on one body and its negative
+    /// on the other so angular momentum is conserved.
+    pub fn apply_torque(&mut self, id: BodyId, torque: Vec3) -> Result<(), String> {
+        if !torque.is_finite() {
+            return Err("torque must be finite".into());
+        }
+        let body = self
+            .get_mut(id)
+            .ok_or_else(|| "cannot apply torque to a missing body".to_string())?;
+        if body.is_static {
+            return Err("cannot apply torque to a static body".into());
+        }
+        let accumulated = body.torque_accumulator + torque;
+        if !accumulated.is_finite() {
+            return Err("torque accumulator must remain finite".into());
+        }
+        body.torque_accumulator = accumulated;
+        Ok(())
+    }
+
+    /// Add a rigid revolute joint. The axle axes must already be aligned and
+    /// the anchors may be offset; positional correction will bring them
+    /// together without adding suspension travel.
+    pub fn add_revolute_joint(
+        &mut self,
+        body_a: BodyId,
+        body_b: BodyId,
+        anchor_a_local: Vec3,
+        anchor_b_local: Vec3,
+        axis_a_local: Vec3,
+        axis_b_local: Vec3,
+    ) -> Result<RevoluteJointId, String> {
+        if body_a == body_b {
+            return Err("a revolute joint needs two distinct bodies".into());
+        }
+        self.index(body_a)
+            .ok_or_else(|| "revolute joint body A is missing".to_string())?;
+        self.index(body_b)
+            .ok_or_else(|| "revolute joint body B is missing".to_string())?;
+        let (a, b) = self.pair(body_a, body_b);
+        let joint = RevoluteJoint::new(
+            a,
+            b,
+            anchor_a_local,
+            anchor_b_local,
+            axis_a_local,
+            axis_b_local,
+        )?;
+        let id = RevoluteJointId(self.next_joint_id);
+        self.next_joint_id = self
+            .next_joint_id
+            .checked_add(1)
+            .ok_or_else(|| "revolute joint ID space exhausted".to_string())?;
+        self.joints.push(Some(joint));
+        Ok(id)
+    }
+
     pub fn len(&self) -> usize {
         self.bodies.iter().flatten().count()
     }
@@ -112,7 +189,7 @@ impl World {
 
     fn index(&self, id: BodyId) -> Option<usize> {
         let index = usize::try_from(id.0).ok()?;
-        (index < self.bodies.len()).then_some(index)
+        (index < self.bodies.len() && self.bodies[index].is_some()).then_some(index)
     }
 
     /// Advance by a caller-provided fixed timestep.
@@ -128,6 +205,9 @@ impl World {
         let substep_dt = dt / substeps as f32;
         for _ in 0..substeps {
             self.substep(substep_dt);
+        }
+        for body in self.bodies_mut() {
+            body.torque_accumulator = Vec3::ZERO;
         }
         self.tick = self.tick.saturating_add(1);
     }
@@ -159,6 +239,10 @@ impl World {
             if body.is_static {
                 continue;
             }
+            if body.torque_accumulator != Vec3::ZERO {
+                let angular_impulse = body.torque_accumulator * dt;
+                body.angular_velocity += body.world_inverse_inertia() * angular_impulse;
+            }
             body.linear_velocity += gravity * body.gravity_scale * dt;
             body.linear_velocity /= 1.0 + body.linear_damping * dt;
             body.angular_velocity /= 1.0 + body.angular_damping * dt;
@@ -180,6 +264,7 @@ impl World {
         let mut contacts = self.detect_contacts();
         self.initialize_contacts(&mut contacts);
         for _ in 0..self.solver_iterations {
+            self.solve_joints(dt);
             for contact in &mut contacts {
                 self.solve_contact(contact);
             }
@@ -320,11 +405,48 @@ impl World {
         });
     }
 
+    fn solve_joints(&mut self, dt: f32) {
+        for index in 0..self.joints.len() {
+            let Some(joint) = self.joints[index] else {
+                continue;
+            };
+            self.with_pair_mut(joint.body_a, joint.body_b, |a, b| {
+                joint.solve(a, b, dt);
+            });
+        }
+    }
+
+    fn correct_joint_positions(&mut self) -> bool {
+        let correction_percent = self.correction_percent;
+        let slop = self.contact_slop;
+        let mut corrected = false;
+        for index in 0..self.joints.len() {
+            let Some(joint) = self.joints[index] else {
+                continue;
+            };
+            self.with_pair_mut(joint.body_a, joint.body_b, |a, b| {
+                corrected |= joint.correct_position(a, b, correction_percent, slop);
+            });
+        }
+        corrected
+    }
+
     fn correct_positions(&mut self, mut contacts: Vec<Contact>) {
         let contact_slop = self.contact_slop;
         let correction_percent = self.correction_percent;
+        let has_joints = self.joints.iter().any(Option::is_some);
         for iteration in 0..self.position_iterations {
-            let mut corrected = false;
+            // Keep the original contact-only path unchanged. When joints are
+            // present, their correction can move a contact body, so rebuild
+            // the manifold before applying contact correction in the same pass.
+            let mut corrected = if has_joints {
+                self.correct_joint_positions()
+            } else {
+                false
+            };
+            if has_joints {
+                contacts = self.detect_contacts();
+            }
             for contact in &contacts {
                 if contact.penetration <= contact_slop {
                     continue;
@@ -345,10 +467,7 @@ impl World {
             if !corrected {
                 break;
             }
-            if iteration + 1 < self.position_iterations {
-                // The first pass reused the integration contacts. After a
-                // positional correction, transforms have changed and contacts
-                // must be rebuilt before the next pass.
+            if !has_joints && iteration + 1 < self.position_iterations {
                 contacts = self.detect_contacts();
             }
         }
@@ -472,21 +591,6 @@ fn solve_contact(a: &mut Body, b: &mut Body, contact: &mut Contact) {
 fn angular_effective_mass(inverse_inertia: Mat3, r: Vec3, direction: Vec3) -> f32 {
     let torque = r.cross(direction);
     direction.dot((inverse_inertia * torque).cross(r))
-}
-
-fn apply_impulse(
-    a: &mut Body,
-    b: &mut Body,
-    r_a: Vec3,
-    r_b: Vec3,
-    impulse: Vec3,
-    inv_inertia_a: Mat3,
-    inv_inertia_b: Mat3,
-) {
-    a.linear_velocity -= impulse * a.inv_mass;
-    b.linear_velocity += impulse * b.inv_mass;
-    a.angular_velocity -= inv_inertia_a * r_a.cross(impulse);
-    b.angular_velocity += inv_inertia_b * r_b.cross(impulse);
 }
 
 #[cfg(test)]

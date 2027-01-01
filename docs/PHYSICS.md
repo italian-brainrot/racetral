@@ -1,6 +1,7 @@
 # Physics engine status
 
-This is the first rigid-body stage, not a vehicle physics implementation.
+This is the first rigid-body and constraint stage, not a complete vehicle
+physics implementation.
 
 ## Current features
 
@@ -13,14 +14,19 @@ This is the first rigid-body stage, not a vehicle physics implementation.
   cylinder/box manifolds, segment-based curved contacts, and sampled
   capsule/box contacts.
 - Sequential impulses with accumulated normal and Coulomb friction impulses.
+- Rigid revolute joints with fixed anchors, aligned axle axes, and free spin
+  around the axle. Joint correction is solved together with contacts.
+- Queued world-space torque, integrated over the substeps of one fixed step;
+  equal-and-opposite torques can be queued on two bodies for a motor reaction.
 - Restitution gated below impact speed to avoid resting jitter.
 - Positional correction with a contact slop and motion-adaptive substeps.
 
 ## Deliberate boundaries
 
 The physics crate has no rendering or gameplay dependencies. It does not yet
-implement vehicle wheels, suspension, deformation, soft bodies, joints,
-terrain meshes, sleeping, or a complete swept continuous-collision solver.
+implement a complete vehicle, suspension, deformation, soft bodies, collision
+filtering for jointed assemblies, terrain meshes, sleeping, or a complete swept
+continuous-collision solver.
 Capsule/box collision uses a bounded union-of-spheres approximation, capsule
 inertia is approximated by a bounding box, and capsule/capsule currently has a
 single-point manifold (parallel capsule manifolds need more work). These are
@@ -37,6 +43,12 @@ production accuracy.
 
 - `crates/physics/tests/rolling.rs` covers high, low, and zero surface friction,
   spin-to-roll transition, dropping without bounce, and flat-cap support.
+- `crates/physics/tests/joints.rs` covers fixed-step torque integration and a
+  revolute joint holding its anchor while allowing free axle spin.
+- `crates/physics/tests/vehicle.rs` builds a box chassis with four independent
+  cylinder wheels and rigid, zero-travel joints. It applies 1000 N·m to both
+  rear wheels (with chassis reaction), checks early longitudinal slip, and
+  verifies that the wheels do not bounce or separate from their anchors.
 - `crates/physics/tests/cubes.rs` runs a deterministic 10 × 10 × 10 lattice of
   1,000 dynamic cubes and checks finite transforms, bounded speeds, floor
   containment, and a subquadratic broad-phase candidate count.
