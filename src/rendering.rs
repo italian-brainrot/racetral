@@ -157,6 +157,10 @@ fn spawn_visuals(
                 radius,
                 half_height,
             } => meshes.add(Capsule3d::new(radius, half_height * 2.0)),
+            Shape::Cylinder {
+                radius,
+                half_height,
+            } => meshes.add(Cylinder::new(radius, half_height * 2.0)),
         };
         let color = event.color;
         let material = materials.add(StandardMaterial {

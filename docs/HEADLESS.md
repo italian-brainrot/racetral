@@ -66,10 +66,15 @@ Shapes use a `type` tag:
 - `{ "type": "box", "half_extents": [x, y, z] }`
 - `{ "type": "sphere", "radius": r }`
 - `{ "type": "capsule", "radius": r, "half_height": h }`
+- `{ "type": "cylinder", "radius": r, "half_height": h }`
 
-A capsule's segment is along local Y; `half_height` excludes the hemispherical
-caps. Box half extents and sphere/capsule radii must be positive. Capsule
-half-height may be zero.
+A capsule's and cylinder's segment/axis is along local Y. A capsule's
+`half_height` excludes the hemispherical caps; a cylinder's `half_height` is
+half of its total height, including the flat caps. Box half extents and
+sphere/capsule/cylinder radii must be positive. Capsule half-height may be
+zero; cylinder half-height must be greater than zero.
+
+See `scenarios/cylinder_rolling.json` for a spinning-cylinder friction sweep.
 
 The optional `body` object accepts:
 

@@ -67,6 +67,38 @@ fn physics_only_scenario_produces_a_snapshot() {
 }
 
 #[test]
+fn cylinder_friction_scenario_produces_rolling_and_sliding_states() {
+    let (directory, output) =
+        run_scenario(include_str!("../scenarios/cylinder_rolling.json"), false);
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state: Value = serde_json::from_slice(
+        &fs::read(directory.path().join("output/cylinder-rolling-state.json")).unwrap(),
+    )
+    .unwrap();
+    let bodies = state["bodies"].as_array().unwrap();
+    let grip = bodies
+        .iter()
+        .find(|body| body["id"] == "grip-cylinder")
+        .unwrap();
+    let slide = bodies
+        .iter()
+        .find(|body| body["id"] == "slide-cylinder")
+        .unwrap();
+    assert_eq!(grip["shape"]["type"], "cylinder");
+    assert!(grip["position"][1].as_f64().unwrap() > 0.45);
+    assert!(grip["linear_velocity"][0].as_f64().unwrap() > 1.5);
+    assert!(
+        grip["linear_velocity"][0].as_f64().unwrap()
+            > slide["linear_velocity"][0].as_f64().unwrap()
+    );
+}
+
+#[test]
 #[ignore = "requires a working headless GPU and PNG readback"]
 fn offscreen_scenario_captures_a_png() {
     let (directory, output) = run_scenario(

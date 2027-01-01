@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use glam::{Mat3, Quat, Vec3};
 
 use crate::{
@@ -22,6 +24,11 @@ pub struct World {
     pub position_iterations: usize,
     pub contact_slop: f32,
     pub correction_percent: f32,
+    /// Spatial-hash cell size used by the broad phase. Large AABBs are kept
+    /// in a separate list when they would occupy too many cells.
+    pub broad_phase_cell_size: f32,
+    /// Candidate pairs from the most recent broad-phase pass, for diagnostics.
+    pub broad_phase_candidate_pairs: usize,
     /// Number of fixed calls to [`World::step`], not renderer frames.
     pub tick: u64,
 }
@@ -44,6 +51,8 @@ impl World {
             position_iterations: 4,
             contact_slop: 0.001,
             correction_percent: 0.2,
+            broad_phase_cell_size: 2.0,
+            broad_phase_candidate_pairs: 0,
             tick: 0,
         }
     }
@@ -68,6 +77,7 @@ impl World {
     pub fn clear(&mut self) {
         self.bodies.clear();
         self.next_id = 0;
+        self.broad_phase_candidate_pairs = 0;
         self.tick = 0;
     }
 
@@ -131,7 +141,9 @@ impl World {
             let feature_size = match body.shape {
                 crate::Shape::Box { half_extents } => half_extents.min_element(),
                 crate::Shape::Sphere { radius } => radius,
-                crate::Shape::Capsule { radius, .. } => radius,
+                crate::Shape::Capsule { radius, .. } | crate::Shape::Cylinder { radius, .. } => {
+                    radius
+                }
             };
             let angular_motion = body.angular_velocity.length() * body.shape.bounding_radius();
             let motion = (body.linear_velocity.length() + angular_motion) * dt;
@@ -173,7 +185,7 @@ impl World {
             }
         }
 
-        self.correct_positions();
+        self.correct_positions(contacts);
     }
 
     fn initialize_contacts(&self, contacts: &mut [Contact]) {
@@ -184,31 +196,122 @@ impl World {
         }
     }
 
-    fn detect_contacts(&self) -> Vec<Contact> {
+    fn detect_contacts(&mut self) -> Vec<Contact> {
+        let pairs = self.broad_phase_pairs();
         let mut result = Vec::new();
-        for i in 0..self.bodies.len() {
-            for j in i + 1..self.bodies.len() {
-                let (Some(a), Some(b)) = (self.bodies[i].as_ref(), self.bodies[j].as_ref()) else {
-                    continue;
-                };
-                if a.is_static && b.is_static {
-                    continue;
-                }
-                let (a_min, a_max) = a.shape.world_aabb(a.position, a.rotation);
-                let (b_min, b_max) = b.shape.world_aabb(b.position, b.rotation);
-                if (a_max.x + 0.0001) < b_min.x
-                    || (b_max.x + 0.0001) < a_min.x
-                    || (a_max.y + 0.0001) < b_min.y
-                    || (b_max.y + 0.0001) < a_min.y
-                    || (a_max.z + 0.0001) < b_min.z
-                    || (b_max.z + 0.0001) < a_min.z
-                {
-                    continue;
-                }
-                result.extend(collision::detect(a, b));
-            }
+        for (i, j) in pairs {
+            let (Some(a), Some(b)) = (self.bodies[i].as_ref(), self.bodies[j].as_ref()) else {
+                continue;
+            };
+            result.extend(collision::detect(a, b));
         }
         result
+    }
+
+    /// Build candidate pairs with a spatial hash. The grid is deterministic:
+    /// ordered maps and sets preserve body order for the narrow phase and
+    /// solver, which makes regression tests reproducible.
+    fn broad_phase_pairs(&mut self) -> Vec<(usize, usize)> {
+        const MAX_CELLS_PER_BODY: u64 = 64;
+        const OVERLAP_EPSILON: f32 = 0.0001;
+
+        #[derive(Clone, Copy)]
+        struct Entry {
+            index: usize,
+            min: Vec3,
+            max: Vec3,
+            is_static: bool,
+        }
+
+        fn overlaps(a: &Entry, b: &Entry) -> bool {
+            (a.max.x + OVERLAP_EPSILON) >= b.min.x
+                && (b.max.x + OVERLAP_EPSILON) >= a.min.x
+                && (a.max.y + OVERLAP_EPSILON) >= b.min.y
+                && (b.max.y + OVERLAP_EPSILON) >= a.min.y
+                && (a.max.z + OVERLAP_EPSILON) >= b.min.z
+                && (b.max.z + OVERLAP_EPSILON) >= a.min.z
+        }
+
+        fn insert_pair(
+            entries: &[Entry],
+            pairs: &mut BTreeSet<(usize, usize)>,
+            a: usize,
+            b: usize,
+        ) {
+            if a == b
+                || (entries[a].is_static && entries[b].is_static)
+                || !overlaps(&entries[a], &entries[b])
+            {
+                return;
+            }
+            pairs.insert(if a < b { (a, b) } else { (b, a) });
+        }
+
+        let mut entries = Vec::new();
+        for (index, body) in self.bodies.iter().enumerate() {
+            let Some(body) = body else {
+                continue;
+            };
+            let (min, max) = body.shape.world_aabb(body.position, body.rotation);
+            entries.push(Entry {
+                index,
+                min,
+                max,
+                is_static: body.is_static,
+            });
+        }
+
+        let cell_size =
+            if self.broad_phase_cell_size.is_finite() && self.broad_phase_cell_size > 0.0 {
+                self.broad_phase_cell_size
+            } else {
+                2.0
+            };
+        let mut grid: BTreeMap<(i32, i32, i32), Vec<usize>> = BTreeMap::new();
+        let mut large = Vec::new();
+        for (slot, entry) in entries.iter().enumerate() {
+            let mut min_cell = [0_i32; 3];
+            let mut max_cell = [0_i32; 3];
+            let mut cell_count = 1_u64;
+            for axis in 0..3 {
+                min_cell[axis] = (entry.min[axis] / cell_size).floor() as i32;
+                max_cell[axis] = (entry.max[axis] / cell_size).floor() as i32;
+                let span = (max_cell[axis] as i64 - min_cell[axis] as i64 + 1).max(0) as u64;
+                cell_count = cell_count.saturating_mul(span);
+            }
+            if cell_count > MAX_CELLS_PER_BODY {
+                large.push(slot);
+                continue;
+            }
+            for x in min_cell[0]..=max_cell[0] {
+                for y in min_cell[1]..=max_cell[1] {
+                    for z in min_cell[2]..=max_cell[2] {
+                        grid.entry((x, y, z)).or_default().push(slot);
+                    }
+                }
+            }
+        }
+
+        let mut pairs = BTreeSet::new();
+        // Large bodies are checked against every other body once. This avoids
+        // inserting a huge floor into thousands of grid cells.
+        for &slot in &large {
+            for other in 0..entries.len() {
+                insert_pair(&entries, &mut pairs, slot, other);
+            }
+        }
+        for cell in grid.values() {
+            for i in 0..cell.len() {
+                for j in i + 1..cell.len() {
+                    insert_pair(&entries, &mut pairs, cell[i], cell[j]);
+                }
+            }
+        }
+        self.broad_phase_candidate_pairs = pairs.len();
+        pairs
+            .into_iter()
+            .map(|(a, b)| (entries[a].index, entries[b].index))
+            .collect()
     }
 
     fn solve_contact(&mut self, contact: &mut Contact) {
@@ -217,13 +320,12 @@ impl World {
         });
     }
 
-    fn correct_positions(&mut self) {
+    fn correct_positions(&mut self, mut contacts: Vec<Contact>) {
         let contact_slop = self.contact_slop;
         let correction_percent = self.correction_percent;
-        for _ in 0..self.position_iterations {
-            let contacts = self.detect_contacts();
+        for iteration in 0..self.position_iterations {
             let mut corrected = false;
-            for contact in contacts {
+            for contact in &contacts {
                 if contact.penetration <= contact_slop {
                     continue;
                 }
@@ -242,6 +344,12 @@ impl World {
             }
             if !corrected {
                 break;
+            }
+            if iteration + 1 < self.position_iterations {
+                // The first pass reused the integration contacts. After a
+                // positional correction, transforms have changed and contacts
+                // must be rebuilt before the next pass.
+                contacts = self.detect_contacts();
             }
         }
     }
@@ -522,5 +630,81 @@ mod tests {
         assert!(lower_body.position.y > 0.35 && lower_body.position.y < 0.7);
         assert!(upper_body.position.y > 1.25 && upper_body.position.y < 1.65);
         assert!(upper_body.position.y - lower_body.position.y > 0.8);
+    }
+
+    #[test]
+    fn spatial_broad_phase_matches_brute_force_candidates() {
+        let mut world = World {
+            broad_phase_cell_size: 0.75,
+            ..World::default()
+        };
+        world
+            .spawn(static_body(
+                "large-floor",
+                Shape::Box {
+                    half_extents: Vec3::new(20.0, 0.5, 20.0),
+                },
+                Vec3::new(0.0, -0.5, 0.0),
+            ))
+            .unwrap();
+        for z in 0..4 {
+            for x in 0..4 {
+                let mut cube = dynamic(
+                    "cube",
+                    Shape::Box {
+                        half_extents: Vec3::splat(0.5),
+                    },
+                    Vec3::new(x as f32 * 0.8, 0.5 + z as f32 * 0.8, z as f32 * 0.8),
+                );
+                cube.rotation = Quat::from_rotation_z(x as f32 * 0.17);
+                world.spawn(cube).unwrap();
+            }
+        }
+        let removed = world
+            .spawn(dynamic(
+                "removed",
+                Shape::Sphere { radius: 0.5 },
+                Vec3::new(1.0, 2.0, 1.0),
+            ))
+            .unwrap();
+        world.remove(removed);
+        world
+            .spawn(dynamic(
+                "cylinder",
+                Shape::Cylinder {
+                    radius: 0.4,
+                    half_height: 0.7,
+                },
+                Vec3::new(2.0, 1.5, 0.0),
+            ))
+            .unwrap();
+
+        let actual = world.broad_phase_pairs();
+        let mut expected = Vec::new();
+        for i in 0..world.bodies.len() {
+            let Some(a) = world.bodies[i].as_ref() else {
+                continue;
+            };
+            let (a_min, a_max) = a.shape.world_aabb(a.position, a.rotation);
+            for j in i + 1..world.bodies.len() {
+                let Some(b) = world.bodies[j].as_ref() else {
+                    continue;
+                };
+                if a.is_static && b.is_static {
+                    continue;
+                }
+                let (b_min, b_max) = b.shape.world_aabb(b.position, b.rotation);
+                let overlaps = (a_max.x + 0.0001) >= b_min.x
+                    && (b_max.x + 0.0001) >= a_min.x
+                    && (a_max.y + 0.0001) >= b_min.y
+                    && (b_max.y + 0.0001) >= a_min.y
+                    && (a_max.z + 0.0001) >= b_min.z
+                    && (b_max.z + 0.0001) >= a_min.z;
+                if overlaps {
+                    expected.push((i, j));
+                }
+            }
+        }
+        assert_eq!(actual, expected);
     }
 }

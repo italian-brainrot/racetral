@@ -107,6 +107,7 @@ pub enum ShapeSpec {
     Box { half_extents: [f32; 3] },
     Sphere { radius: f32 },
     Capsule { radius: f32, half_height: f32 },
+    Cylinder { radius: f32, half_height: f32 },
 }
 
 impl ShapeSpec {
@@ -118,6 +119,10 @@ impl ShapeSpec {
                 radius,
                 half_height,
             } => Shape::capsule(radius, half_height),
+            Self::Cylinder {
+                radius,
+                half_height,
+            } => Shape::cylinder(radius, half_height),
         }
     }
 }
@@ -291,6 +296,11 @@ pub fn snapshot_json(world: &World) -> Value {
                 Shape::Sphere { radius } => json!({"type": "sphere", "radius": radius}),
                 Shape::Capsule { radius, half_height } => json!({
                     "type": "capsule",
+                    "radius": radius,
+                    "half_height": half_height,
+                }),
+                Shape::Cylinder { radius, half_height } => json!({
+                    "type": "cylinder",
                     "radius": radius,
                     "half_height": half_height,
                 }),

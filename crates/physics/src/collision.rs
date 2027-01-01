@@ -104,6 +104,27 @@ pub(crate) fn detect(a: &Body, b: &Body) -> Vec<Contact> {
             .map(RawContact::flipped)
             .filter_map(|raw| Contact::new(a, b, raw))
             .collect(),
+        (Shape::Cylinder { .. }, Shape::Box { .. }) => cylinder_box(a, b)
+            .into_iter()
+            .filter_map(|raw| Contact::new(a, b, raw))
+            .collect(),
+        (Shape::Box { .. }, Shape::Cylinder { .. }) => cylinder_box(b, a)
+            .into_iter()
+            .map(RawContact::flipped)
+            .filter_map(|raw| Contact::new(a, b, raw))
+            .collect(),
+        (Shape::Sphere { radius }, Shape::Cylinder { .. }) => sphere_capsule(a.position, radius, b)
+            .and_then(|raw| Contact::new(a, b, raw))
+            .into_iter()
+            .collect(),
+        (Shape::Cylinder { .. }, Shape::Sphere { radius }) => sphere_capsule(b.position, radius, a)
+            .map(RawContact::flipped)
+            .and_then(|raw| Contact::new(a, b, raw))
+            .into_iter()
+            .collect(),
+        (Shape::Capsule { .. }, Shape::Cylinder { .. })
+        | (Shape::Cylinder { .. }, Shape::Capsule { .. })
+        | (Shape::Cylinder { .. }, Shape::Cylinder { .. }) => capsule_capsule(a, b),
     }
 }
 
@@ -173,12 +194,22 @@ fn sphere_box(sphere_center: Vec3, radius: f32, box_body: &Body) -> Option<RawCo
     RawContact::new(normal, point, penetration)
 }
 
+/// Central segment for capsule-style curved contacts. Cylinders use the same
+/// segment as an approximation for pairs other than cylinder/box.
 fn capsule_segment(body: &Body) -> (Vec3, Vec3) {
-    let Shape::Capsule { half_height, .. } = body.shape else {
-        return (body.position, body.position);
+    let half_height = match body.shape {
+        Shape::Capsule { half_height, .. } | Shape::Cylinder { half_height, .. } => half_height,
+        _ => return (body.position, body.position),
     };
     let axis = body.rotation * Vec3::Y * half_height;
     (body.position - axis, body.position + axis)
+}
+
+fn curved_radius(body: &Body) -> Option<f32> {
+    match body.shape {
+        Shape::Capsule { radius, .. } | Shape::Cylinder { radius, .. } => Some(radius),
+        _ => None,
+    }
 }
 
 fn closest_point_on_segment(point: Vec3, a: Vec3, b: Vec3) -> Vec3 {
@@ -192,9 +223,7 @@ fn closest_point_on_segment(point: Vec3, a: Vec3, b: Vec3) -> Vec3 {
 
 /// Contact normal points from the sphere toward the capsule.
 fn sphere_capsule(sphere_center: Vec3, sphere_radius: f32, capsule: &Body) -> Option<RawContact> {
-    let Shape::Capsule { radius, .. } = capsule.shape else {
-        return None;
-    };
+    let radius = curved_radius(capsule)?;
     let (a, b) = capsule_segment(capsule);
     let closest = closest_point_on_segment(sphere_center, a, b);
     let delta = closest - sphere_center;
@@ -270,8 +299,7 @@ fn closest_segments(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (Vec3, Vec3) {
 }
 
 fn capsule_capsule(a: &Body, b: &Body) -> Vec<Contact> {
-    let (Shape::Capsule { radius: ra, .. }, Shape::Capsule { radius: rb, .. }) = (a.shape, b.shape)
-    else {
+    let (Some(ra), Some(rb)) = (curved_radius(a), curved_radius(b)) else {
         return Vec::new();
     };
     let (a0, a1) = capsule_segment(a);
@@ -442,8 +470,8 @@ fn box_box(a: &Body, b: &Body) -> Vec<Contact> {
                 .into_iter()
                 .collect()
         }
-        AxisSource::A(index) => face_contacts(a, b, index, 1.0, best),
-        AxisSource::B(index) => face_contacts(a, b, index, -1.0, best),
+        AxisSource::A(index) => face_contacts(a, b, index, best),
+        AxisSource::B(index) => face_contacts(a, b, index, best),
     }
 }
 
@@ -562,18 +590,145 @@ fn clip_polygon(polygon: &[Vec3], plane_point: Vec3, plane_normal: Vec3) -> Vec<
     output
 }
 
-/// Build a manifold for a face axis. `reference_axis` and `reference_sign`
-/// describe the face on whichever box supplied the SAT axis; the returned
-/// contacts are always ordered as the original A/B pair.
-fn face_contacts(
-    a: &Body,
-    b: &Body,
-    reference_axis: usize,
-    reference_sign: f32,
-    best: SatAxis,
-) -> Vec<Contact> {
+/// Find the box face whose support feature is closest to the cylinder. For a
+/// flat floor this produces a line manifold along the cylinder side or a disk
+/// manifold on its cap, rather than a single rounded-capsule contact.
+fn cylinder_box(cylinder: &Body, box_body: &Body) -> Vec<RawContact> {
+    let Shape::Cylinder { .. } = cylinder.shape else {
+        return Vec::new();
+    };
+    let Shape::Box { half_extents } = box_body.shape else {
+        return Vec::new();
+    };
+    let mut best: Option<(f32, Vec<RawContact>)> = None;
+    for axis in 0..3 {
+        for sign in [-1.0, 1.0] {
+            let face = make_face(box_body, axis, sign);
+            let Some((depth, contacts)) =
+                cylinder_face_contacts(cylinder, &face, half_extents[axis])
+            else {
+                continue;
+            };
+            if best
+                .as_ref()
+                .is_none_or(|(best_depth, _)| depth < *best_depth - 1.0e-6)
+            {
+                best = Some((depth, contacts));
+            }
+        }
+    }
+    best.map(|(_, contacts)| contacts).unwrap_or_default()
+}
+
+fn cylinder_face_contacts(
+    cylinder: &Body,
+    face: &Face,
+    box_face_half_extent: f32,
+) -> Option<(f32, Vec<RawContact>)> {
+    let Shape::Cylinder {
+        radius,
+        half_height,
+    } = cylinder.shape
+    else {
+        return None;
+    };
+    let axis = cylinder.rotation * Vec3::Y;
+    let toward_box = -face.normal;
+    let along = axis.dot(toward_box);
+    let perpendicular = toward_box - axis * along;
+
+    // Support in the direction from the box toward the cylinder's contact
+    // feature. Side contacts use a rim segment; cap contacts use a sampled
+    // disk when the axis is normal to the face.
+    let mut feature = if perpendicular.length_squared() <= 1.0e-12 {
+        let cap_center = cylinder.position + axis * (half_height * along.signum());
+        let helper = if axis.abs().dot(Vec3::Z) < 0.9 {
+            Vec3::Z
+        } else {
+            Vec3::X
+        };
+        let u = axis.cross(helper).normalize();
+        let v = axis.cross(u).normalize();
+        (0..16)
+            .map(|index| {
+                let angle = index as f32 * std::f32::consts::TAU / 16.0;
+                cap_center + (u * angle.cos() + v * angle.sin()) * radius
+            })
+            .collect::<Vec<_>>()
+    } else {
+        let radial = perpendicular.normalize() * radius;
+        // Keep both rim endpoints even for a slightly tilted cylinder. Their
+        // individual depths decide which end is actually touching. Switching
+        // to one support point at an epsilon tilt creates an artificial
+        // rocking mode from floating-point drift.
+        vec![
+            cylinder.position - axis * half_height + radial,
+            cylinder.position + axis * half_height + radial,
+        ]
+    };
+
+    feature = clip_to_face(feature, face);
+    if feature.is_empty() {
+        return None;
+    }
+
+    let mut contacts = Vec::new();
+    let mut closest_depth = f32::INFINITY;
+    for point in feature {
+        let depth = (face.center - point).dot(face.normal);
+        // A support point beyond the opposite box face is not a contact with
+        // this face; it may belong to another face or be a missed edge case.
+        if depth < -CONTACT_EPSILON || depth > 2.0 * box_face_half_extent + CONTACT_EPSILON {
+            continue;
+        }
+        closest_depth = closest_depth.min(depth);
+        let contact_point = point + face.normal * (depth.max(0.0) * 0.5);
+        if let Some(raw) = RawContact::new(-face.normal, contact_point, depth.max(0.0))
+            && !contacts
+                .iter()
+                .any(|existing: &RawContact| (existing.point - raw.point).length_squared() < 1.0e-8)
+        {
+            contacts.push(raw);
+        }
+    }
+    if contacts.is_empty() || !closest_depth.is_finite() {
+        None
+    } else {
+        Some((closest_depth, contacts))
+    }
+}
+
+fn clip_to_face(mut polygon: Vec<Vec3>, face: &Face) -> Vec<Vec3> {
+    for (tangent, half) in [(face.u, face.hu), (face.v, face.hv)] {
+        for sign in [-1.0, 1.0] {
+            let side_normal = tangent * sign;
+            let plane_point = face.center + side_normal * half;
+            polygon = clip_polygon(&polygon, plane_point, side_normal);
+            if polygon.is_empty() {
+                return polygon;
+            }
+        }
+    }
+    polygon
+}
+
+/// Build a manifold for a face axis. `reference_axis` describes the face on
+/// whichever box supplied the SAT axis; the returned contacts are always
+/// ordered as the original A/B pair.
+fn face_contacts(a: &Body, b: &Body, reference_axis: usize, best: SatAxis) -> Vec<Contact> {
     let source_is_a = matches!(best.source, AxisSource::A(_));
     let (reference, incident) = if source_is_a { (a, b) } else { (b, a) };
+    let reference_axis_vector = box_axes(reference)[reference_axis];
+    let outward = if source_is_a {
+        best.normal
+    } else {
+        -best.normal
+    };
+    let reference_sign = if outward.dot(reference_axis_vector) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
     let reference_face = make_face(reference, reference_axis, reference_sign);
     let incident_face = incident_face(incident, reference_face.normal);
     let mut polygon = incident_face.vertices.to_vec();
@@ -621,6 +776,16 @@ fn face_contacts(
             result.push(contact);
         }
     }
+    // Clipping starts at different vertices when the reference body changes.
+    // Canonicalize the order so sequential impulses do not depend on pair
+    // ordering or floating-point tie-breaking in polygon construction.
+    result.sort_by(|a, b| {
+        a.point
+            .x
+            .total_cmp(&b.point.x)
+            .then_with(|| a.point.y.total_cmp(&b.point.y))
+            .then_with(|| a.point.z.total_cmp(&b.point.z))
+    });
     result
 }
 
@@ -645,6 +810,71 @@ mod tests {
         assert_eq!(contacts.len(), 1);
         assert!((contacts[0].normal - Vec3::X).length() < 1.0e-5);
         assert!((contacts[0].penetration - 0.5).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn box_face_manifold_is_independent_of_pair_order() {
+        let floor = body(
+            1,
+            Shape::Box {
+                half_extents: Vec3::new(5.0, 0.5, 5.0),
+            },
+            Vec3::new(0.0, -0.5, 0.0),
+        );
+        let cube = body(
+            2,
+            Shape::Box {
+                half_extents: Vec3::splat(0.5),
+            },
+            Vec3::new(0.0, 0.5, 0.0),
+        );
+        let forward = detect(&floor, &cube);
+        let reverse = detect(&cube, &floor);
+        assert!(!forward.is_empty());
+        assert_eq!(forward.len(), reverse.len());
+        assert!(
+            forward
+                .iter()
+                .all(|contact| contact.normal.dot(Vec3::Y) > 0.99)
+        );
+        assert!(
+            reverse
+                .iter()
+                .all(|contact| contact.normal.dot(Vec3::Y) < -0.99)
+        );
+        for (a, b) in forward.iter().zip(reverse.iter()) {
+            assert!((a.penetration - b.penetration).abs() < 1.0e-5);
+            assert!((a.point - b.point).length() < 1.0e-5);
+        }
+    }
+
+    #[test]
+    fn rotated_box_manifold_is_independent_of_pair_order() {
+        let mut a = body(
+            1,
+            Shape::Box {
+                half_extents: Vec3::splat(0.5),
+            },
+            Vec3::ZERO,
+        );
+        a.rotation = Quat::from_rotation_z(0.4);
+        let mut b = body(
+            2,
+            Shape::Box {
+                half_extents: Vec3::splat(0.5),
+            },
+            Vec3::new(0.8, 0.1, 0.2),
+        );
+        b.rotation = Quat::from_rotation_y(0.3);
+        let forward = detect(&a, &b);
+        let reverse = detect(&b, &a);
+        assert_eq!(forward.len(), reverse.len());
+        assert!(!forward.is_empty());
+        for (a, b) in forward.iter().zip(reverse.iter()) {
+            assert!((a.normal + b.normal).length() < 1.0e-5);
+            assert!((a.point - b.point).length() < 1.0e-5);
+            assert!((a.penetration - b.penetration).abs() < 1.0e-5);
+        }
     }
 
     #[test]
