@@ -1,0 +1,101 @@
+use std::{fs, process::Command};
+
+use serde_json::Value;
+
+fn run_scenario(scenario: &str, render: bool) -> (tempfile::TempDir, std::process::Output) {
+    let directory = tempfile::tempdir().unwrap();
+    let scenario_path = directory.path().join("scenario.json");
+    let output_dir = directory.path().join("output");
+    fs::write(&scenario_path, scenario).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_racetral"));
+    command
+        .arg(if render { "--headless" } else { "--no-render" })
+        .arg("--scenario")
+        .arg(&scenario_path)
+        .arg("--output-dir")
+        .arg(&output_dir);
+    if render {
+        command.arg("--width").arg("320").arg("--height").arg("180");
+    }
+    let output = command.output().unwrap();
+    (directory, output)
+}
+
+#[test]
+fn physics_only_scenario_produces_a_snapshot() {
+    let (directory, output) = run_scenario(
+        r#"{
+            "tick_rate": 120,
+            "commands": [
+                {
+                    "type": "spawn",
+                    "id": "floor",
+                    "shape": {"type": "box", "half_extents": [2, 0.5, 2]},
+                    "body": {"static": true, "position": [0, -0.5, 0]}
+                },
+                {
+                    "type": "spawn",
+                    "id": "ball",
+                    "shape": {"type": "sphere", "radius": 0.5},
+                    "body": {"position": [0, 2, 0]}
+                },
+                {"type": "step", "ticks": 120},
+                {"type": "snapshot", "path": "state.json"},
+                {"type": "quit"}
+            ]
+        }"#,
+        false,
+    );
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("output/state.json")).unwrap())
+            .unwrap();
+    assert_eq!(state["tick"], 120);
+    let ball = state["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|body| body["id"] == "ball")
+        .unwrap();
+    assert!(ball["position"][1].as_f64().unwrap() > 0.35);
+    assert!(ball["position"][1].as_f64().unwrap() < 0.65);
+}
+
+#[test]
+#[ignore = "requires a working headless GPU and PNG readback"]
+fn offscreen_scenario_captures_a_png() {
+    let (directory, output) = run_scenario(
+        r#"{
+            "commands": [
+                {
+                    "type": "spawn",
+                    "id": "box",
+                    "shape": {"type": "box", "half_extents": [0.5, 0.5, 0.5]},
+                    "body": {"position": [0, 0, 0]}
+                },
+                {
+                    "type": "set_camera",
+                    "position": [3, 2, 4],
+                    "target": [0, 0, 0]
+                },
+                {"type": "screenshot", "path": "frame.png"},
+                {"type": "quit"}
+            ]
+        }"#,
+        true,
+    );
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let png = fs::read(directory.path().join("output/frame.png")).unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(png.len() > 100);
+}

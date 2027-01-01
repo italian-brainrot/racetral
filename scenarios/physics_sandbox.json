@@ -1,0 +1,66 @@
+{
+  "name": "physics-sandbox",
+  "tick_rate": 120,
+  "gravity": [0, -9.81, 0],
+  "camera": {
+    "position": [9, 7, 11],
+    "target": [0, 1, 0]
+  },
+  "commands": [
+    {
+      "type": "spawn",
+      "id": "floor",
+      "shape": { "type": "box", "half_extents": [6, 0.5, 6] },
+      "body": {
+        "static": true,
+        "position": [0, -0.5, 0],
+        "friction": 0.8
+      },
+      "color": [0.22, 0.25, 0.3, 1]
+    },
+    {
+      "type": "spawn",
+      "id": "box",
+      "shape": { "type": "box", "half_extents": [0.5, 0.5, 0.5] },
+      "body": {
+        "mass": 1.5,
+        "position": [0, 3, 0],
+        "rotation": [0, 0, 0.08715574, 0.99619469],
+        "friction": 0.7,
+        "restitution": 0.05
+      },
+      "color": [0.95, 0.45, 0.16, 1]
+    },
+    {
+      "type": "spawn",
+      "id": "sphere",
+      "shape": { "type": "sphere", "radius": 0.65 },
+      "body": {
+        "mass": 1.0,
+        "position": [-2.2, 4.2, 0.5],
+        "friction": 0.5,
+        "restitution": 0.25
+      },
+      "color": [0.2, 0.75, 0.95, 1]
+    },
+    {
+      "type": "spawn",
+      "id": "capsule",
+      "shape": { "type": "capsule", "radius": 0.4, "half_height": 0.8 },
+      "body": {
+        "mass": 1.2,
+        "position": [2.2, 4.8, -0.5],
+        "rotation": [0, 0, 0.70710678, 0.70710678],
+        "friction": 0.6,
+        "angular_damping": 0.15
+      },
+      "color": [0.55, 0.35, 0.95, 1]
+    },
+    { "type": "step", "ticks": 180 },
+    { "type": "snapshot", "path": "sandbox-state.json" },
+    { "type": "screenshot", "path": "sandbox.png" },
+    { "type": "step", "ticks": 60 },
+    { "type": "snapshot" },
+    { "type": "quit" }
+  ]
+}

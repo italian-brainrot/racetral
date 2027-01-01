@@ -1,0 +1,16 @@
+[package]
+name = "racetral-physics"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+description = "Renderer-independent rigid-body physics for Racetral"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+glam = { version = "0.33.12", features = ["serde"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

@@ -1,0 +1,526 @@
+use glam::{Mat3, Quat, Vec3};
+
+use crate::{
+    Body, BodyId,
+    collision::{self, Contact},
+};
+
+/// Renderer-independent rigid-body world.
+///
+/// The world deliberately has no ECS, window, asset, or rendering types. A
+/// caller owns a fixed timestep and calls [`World::step`] when it is ready to
+/// advance the simulation.
+pub struct World {
+    bodies: Vec<Option<Body>>,
+    next_id: u64,
+    pub gravity: Vec3,
+    /// Minimum number of solver substeps per call to [`World::step`].
+    pub base_substeps: u32,
+    /// Upper bound for motion-adaptive substeps.
+    pub max_substeps: u32,
+    pub solver_iterations: usize,
+    pub position_iterations: usize,
+    pub contact_slop: f32,
+    pub correction_percent: f32,
+    /// Number of fixed calls to [`World::step`], not renderer frames.
+    pub tick: u64,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self::new(Vec3::new(0.0, -9.81, 0.0))
+    }
+}
+
+impl World {
+    pub fn new(gravity: Vec3) -> Self {
+        Self {
+            bodies: Vec::new(),
+            next_id: 0,
+            gravity,
+            base_substeps: 4,
+            max_substeps: 64,
+            solver_iterations: 10,
+            position_iterations: 4,
+            contact_slop: 0.001,
+            correction_percent: 0.2,
+            tick: 0,
+        }
+    }
+
+    pub fn spawn(&mut self, mut body: Body) -> Result<BodyId, String> {
+        body.validate_properties()?;
+        let id = BodyId(self.next_id);
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| "body ID space exhausted".to_string())?;
+        body.id = id;
+        self.bodies.push(Some(body));
+        Ok(id)
+    }
+
+    pub fn remove(&mut self, id: BodyId) -> Option<Body> {
+        let index = self.index(id)?;
+        self.bodies[index].take()
+    }
+
+    pub fn clear(&mut self) {
+        self.bodies.clear();
+        self.next_id = 0;
+        self.tick = 0;
+    }
+
+    pub fn get(&self, id: BodyId) -> Option<&Body> {
+        self.bodies.get(self.index(id)?)?.as_ref()
+    }
+
+    pub fn get_mut(&mut self, id: BodyId) -> Option<&mut Body> {
+        let index = self.index(id)?;
+        self.bodies.get_mut(index)?.as_mut()
+    }
+
+    pub fn body_named(&self, name: &str) -> Option<&Body> {
+        self.bodies.iter().flatten().find(|body| body.name == name)
+    }
+
+    pub fn bodies(&self) -> impl Iterator<Item = &Body> {
+        self.bodies.iter().flatten()
+    }
+
+    pub fn bodies_mut(&mut self) -> impl Iterator<Item = &mut Body> {
+        self.bodies.iter_mut().flatten()
+    }
+
+    pub fn len(&self) -> usize {
+        self.bodies.iter().flatten().count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn index(&self, id: BodyId) -> Option<usize> {
+        let index = usize::try_from(id.0).ok()?;
+        (index < self.bodies.len()).then_some(index)
+    }
+
+    /// Advance by a caller-provided fixed timestep.
+    ///
+    /// The number of substeps is increased for fast-moving small shapes. This
+    /// is not a replacement for a full swept CCD system, but it substantially
+    /// reduces tunneling while the engine is being developed.
+    pub fn step(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        let substeps = self.choose_substeps(dt);
+        let substep_dt = dt / substeps as f32;
+        for _ in 0..substeps {
+            self.substep(substep_dt);
+        }
+        self.tick = self.tick.saturating_add(1);
+    }
+
+    fn choose_substeps(&self, dt: f32) -> u32 {
+        let mut result = self.base_substeps.max(1);
+        for body in self.bodies() {
+            if body.is_static {
+                continue;
+            }
+            let feature_size = match body.shape {
+                crate::Shape::Box { half_extents } => half_extents.min_element(),
+                crate::Shape::Sphere { radius } => radius,
+                crate::Shape::Capsule { radius, .. } => radius,
+            };
+            let angular_motion = body.angular_velocity.length() * body.shape.bounding_radius();
+            let motion = (body.linear_velocity.length() + angular_motion) * dt;
+            let needed = (motion / (feature_size.max(0.01) * 0.25)).ceil() as u32;
+            result = result.max(needed.max(1));
+        }
+        result.clamp(1, self.max_substeps.max(1))
+    }
+
+    fn substep(&mut self, dt: f32) {
+        let gravity = self.gravity;
+        for body in self.bodies_mut() {
+            if body.is_static {
+                continue;
+            }
+            body.linear_velocity += gravity * body.gravity_scale * dt;
+            body.linear_velocity /= 1.0 + body.linear_damping * dt;
+            body.angular_velocity /= 1.0 + body.angular_damping * dt;
+        }
+
+        // Integrate first, then find contacts at the new transforms. If a body
+        // crosses into a surface during this substep, it still receives a
+        // velocity impulse before positional correction. Solving only before
+        // integration can leave a body hovering just above a surface while
+        // gravity accumulates without ever being resolved.
+        for body in self.bodies_mut() {
+            if body.is_static {
+                continue;
+            }
+            body.position += body.linear_velocity * dt;
+            integrate_rotation(body, dt);
+        }
+
+        let mut contacts = self.detect_contacts();
+        self.initialize_contacts(&mut contacts);
+        for _ in 0..self.solver_iterations {
+            for contact in &mut contacts {
+                self.solve_contact(contact);
+            }
+        }
+
+        self.correct_positions();
+    }
+
+    fn initialize_contacts(&self, contacts: &mut [Contact]) {
+        for contact in contacts {
+            let (a, b) = self.pair(contact.body_a, contact.body_b);
+            contact.initial_normal_velocity =
+                relative_velocity(a, b, contact.point).dot(contact.normal);
+        }
+    }
+
+    fn detect_contacts(&self) -> Vec<Contact> {
+        let mut result = Vec::new();
+        for i in 0..self.bodies.len() {
+            for j in i + 1..self.bodies.len() {
+                let (Some(a), Some(b)) = (self.bodies[i].as_ref(), self.bodies[j].as_ref()) else {
+                    continue;
+                };
+                if a.is_static && b.is_static {
+                    continue;
+                }
+                let (a_min, a_max) = a.shape.world_aabb(a.position, a.rotation);
+                let (b_min, b_max) = b.shape.world_aabb(b.position, b.rotation);
+                if (a_max.x + 0.0001) < b_min.x
+                    || (b_max.x + 0.0001) < a_min.x
+                    || (a_max.y + 0.0001) < b_min.y
+                    || (b_max.y + 0.0001) < a_min.y
+                    || (a_max.z + 0.0001) < b_min.z
+                    || (b_max.z + 0.0001) < a_min.z
+                {
+                    continue;
+                }
+                result.extend(collision::detect(a, b));
+            }
+        }
+        result
+    }
+
+    fn solve_contact(&mut self, contact: &mut Contact) {
+        self.with_pair_mut(contact.body_a, contact.body_b, |a, b| {
+            solve_contact(a, b, contact);
+        });
+    }
+
+    fn correct_positions(&mut self) {
+        let contact_slop = self.contact_slop;
+        let correction_percent = self.correction_percent;
+        for _ in 0..self.position_iterations {
+            let contacts = self.detect_contacts();
+            let mut corrected = false;
+            for contact in contacts {
+                if contact.penetration <= contact_slop {
+                    continue;
+                }
+                self.with_pair_mut(contact.body_a, contact.body_b, |a, b| {
+                    let inverse_mass = a.inv_mass + b.inv_mass;
+                    if inverse_mass <= 0.0 {
+                        return;
+                    }
+                    let magnitude =
+                        (contact.penetration - contact_slop) * correction_percent / inverse_mass;
+                    let correction = contact.normal * magnitude;
+                    a.position -= correction * a.inv_mass;
+                    b.position += correction * b.inv_mass;
+                    corrected = true;
+                });
+            }
+            if !corrected {
+                break;
+            }
+        }
+    }
+
+    fn pair(&self, a: BodyId, b: BodyId) -> (&Body, &Body) {
+        let a_index = self.index(a).expect("contact body A disappeared");
+        let b_index = self.index(b).expect("contact body B disappeared");
+        if a_index < b_index {
+            let (left, right) = self.bodies.split_at(b_index);
+            (
+                left[a_index].as_ref().expect("contact body A missing"),
+                right[0].as_ref().expect("contact body B missing"),
+            )
+        } else {
+            let (left, right) = self.bodies.split_at(a_index);
+            (
+                right[0].as_ref().expect("contact body A missing"),
+                left[b_index].as_ref().expect("contact body B missing"),
+            )
+        }
+    }
+
+    fn with_pair_mut<R>(
+        &mut self,
+        a: BodyId,
+        b: BodyId,
+        f: impl FnOnce(&mut Body, &mut Body) -> R,
+    ) -> R {
+        let a_index = self.index(a).expect("contact body A disappeared");
+        let b_index = self.index(b).expect("contact body B disappeared");
+        if a_index < b_index {
+            let (left, right) = self.bodies.split_at_mut(b_index);
+            f(
+                left[a_index].as_mut().expect("contact body A missing"),
+                right[0].as_mut().expect("contact body B missing"),
+            )
+        } else {
+            let (left, right) = self.bodies.split_at_mut(a_index);
+            f(
+                right[0].as_mut().expect("contact body A missing"),
+                left[b_index].as_mut().expect("contact body B missing"),
+            )
+        }
+    }
+}
+
+fn integrate_rotation(body: &mut Body, dt: f32) {
+    let speed = body.angular_velocity.length();
+    if speed <= 1.0e-8 {
+        return;
+    }
+    let delta = Quat::from_axis_angle(body.angular_velocity / speed, speed * dt);
+    body.rotation = (delta * body.rotation).normalize();
+}
+
+fn relative_velocity(a: &Body, b: &Body, point: Vec3) -> Vec3 {
+    let velocity_a = a.linear_velocity + a.angular_velocity.cross(point - a.position);
+    let velocity_b = b.linear_velocity + b.angular_velocity.cross(point - b.position);
+    velocity_b - velocity_a
+}
+
+fn solve_contact(a: &mut Body, b: &mut Body, contact: &mut Contact) {
+    let r_a = contact.point - a.position;
+    let r_b = contact.point - b.position;
+    let normal = contact.normal;
+    let inv_inertia_a = a.world_inverse_inertia();
+    let inv_inertia_b = b.world_inverse_inertia();
+    let normal_mass = a.inv_mass
+        + b.inv_mass
+        + angular_effective_mass(inv_inertia_a, r_a, normal)
+        + angular_effective_mass(inv_inertia_b, r_b, normal);
+    if normal_mass <= 1.0e-8 {
+        return;
+    }
+
+    let normal_velocity = relative_velocity(a, b, contact.point).dot(normal);
+    let restitution = if contact.initial_normal_velocity < -1.0 {
+        contact.restitution
+    } else {
+        0.0
+    };
+    let target_velocity = -restitution * contact.initial_normal_velocity;
+    let impulse_magnitude = (target_velocity - normal_velocity) / normal_mass;
+    let old_impulse = contact.normal_impulse;
+    contact.normal_impulse = (old_impulse + impulse_magnitude).max(0.0);
+    let delta = contact.normal_impulse - old_impulse;
+    apply_impulse(a, b, r_a, r_b, normal * delta, inv_inertia_a, inv_inertia_b);
+
+    // Coulomb friction is solved after the normal impulse and clamped to the
+    // accumulated normal impulse, preventing friction from adding energy.
+    let relative = relative_velocity(a, b, contact.point);
+    let tangent_velocity = relative - normal * relative.dot(normal);
+    let tangent_speed = tangent_velocity.length();
+    if tangent_speed > 1.0e-5 {
+        let tangent = tangent_velocity / tangent_speed;
+        let tangent_mass = a.inv_mass
+            + b.inv_mass
+            + angular_effective_mass(inv_inertia_a, r_a, tangent)
+            + angular_effective_mass(inv_inertia_b, r_b, tangent);
+        if tangent_mass > 1.0e-8 {
+            let maximum = contact.friction * contact.normal_impulse;
+            let old_tangent = contact.tangent_impulse;
+            let mut new_tangent = old_tangent - tangent * (tangent_speed / tangent_mass);
+            if new_tangent.length_squared() > maximum * maximum {
+                new_tangent = if maximum > 0.0 {
+                    new_tangent.normalize() * maximum
+                } else {
+                    Vec3::ZERO
+                };
+            }
+            let delta = new_tangent - old_tangent;
+            apply_impulse(a, b, r_a, r_b, delta, inv_inertia_a, inv_inertia_b);
+            contact.tangent_impulse = new_tangent;
+        }
+    } else if contact.normal_impulse == 0.0 {
+        contact.tangent_impulse = Vec3::ZERO;
+    }
+}
+
+fn angular_effective_mass(inverse_inertia: Mat3, r: Vec3, direction: Vec3) -> f32 {
+    let torque = r.cross(direction);
+    direction.dot((inverse_inertia * torque).cross(r))
+}
+
+fn apply_impulse(
+    a: &mut Body,
+    b: &mut Body,
+    r_a: Vec3,
+    r_b: Vec3,
+    impulse: Vec3,
+    inv_inertia_a: Mat3,
+    inv_inertia_b: Mat3,
+) {
+    a.linear_velocity -= impulse * a.inv_mass;
+    b.linear_velocity += impulse * b.inv_mass;
+    a.angular_velocity -= inv_inertia_a * r_a.cross(impulse);
+    b.angular_velocity += inv_inertia_b * r_b.cross(impulse);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Shape;
+
+    fn dynamic(name: &str, shape: Shape, position: Vec3) -> Body {
+        Body::new(name, shape, position, Quat::IDENTITY, 1.0).unwrap()
+    }
+
+    fn static_body(name: &str, shape: Shape, position: Vec3) -> Body {
+        Body::static_body(name, shape, position, Quat::IDENTITY).unwrap()
+    }
+
+    #[test]
+    fn sphere_falls_and_rests_on_static_box() {
+        let mut world = World::default();
+        world
+            .spawn(static_body(
+                "floor",
+                Shape::Box {
+                    half_extents: Vec3::new(5.0, 0.5, 5.0),
+                },
+                Vec3::new(0.0, -0.5, 0.0),
+            ))
+            .unwrap();
+        let sphere = world
+            .spawn(dynamic(
+                "sphere",
+                Shape::Sphere { radius: 0.5 },
+                Vec3::new(0.0, 3.0, 0.0),
+            ))
+            .unwrap();
+        for _ in 0..240 {
+            world.step(1.0 / 120.0);
+        }
+        let body = world.get(sphere).unwrap();
+        assert!(
+            body.position.y > 0.35,
+            "fell through floor: {}",
+            body.position.y
+        );
+        assert!(
+            body.position.y < 0.65,
+            "bounced too high: {}",
+            body.position.y
+        );
+        assert!(
+            body.linear_velocity.length() < 0.2,
+            "still moving: {:?}",
+            body.linear_velocity
+        );
+    }
+
+    #[test]
+    fn horizontal_capsule_rests_on_static_box() {
+        let mut world = World::default();
+        world
+            .spawn(static_body(
+                "floor",
+                Shape::Box {
+                    half_extents: Vec3::new(5.0, 0.5, 5.0),
+                },
+                Vec3::new(0.0, -0.5, 0.0),
+            ))
+            .unwrap();
+        let capsule = world
+            .spawn(
+                Body::new(
+                    "capsule",
+                    Shape::Capsule {
+                        radius: 0.4,
+                        half_height: 0.8,
+                    },
+                    Vec3::new(2.2, 4.8, -0.5),
+                    Quat::from_xyzw(
+                        0.0,
+                        0.0,
+                        std::f32::consts::FRAC_1_SQRT_2,
+                        std::f32::consts::FRAC_1_SQRT_2,
+                    ),
+                    1.2,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        world.get_mut(capsule).unwrap().angular_damping = 0.15;
+        world.get_mut(BodyId(0)).unwrap().friction = 0.8;
+        for _ in 0..240 {
+            world.step(1.0 / 120.0);
+        }
+        let body = world.get(capsule).unwrap();
+        assert!(
+            body.position.y > 0.3,
+            "capsule fell through: {}",
+            body.position.y
+        );
+        assert!(
+            body.linear_velocity.length() < 0.2,
+            "capsule still moving: {:?}",
+            body.linear_velocity
+        );
+    }
+
+    #[test]
+    fn boxes_stack_without_falling_through_each_other() {
+        let mut world = World::default();
+        world
+            .spawn(static_body(
+                "floor",
+                Shape::Box {
+                    half_extents: Vec3::new(5.0, 0.5, 5.0),
+                },
+                Vec3::new(0.0, -0.5, 0.0),
+            ))
+            .unwrap();
+        let lower = world
+            .spawn(dynamic(
+                "lower",
+                Shape::Box {
+                    half_extents: Vec3::splat(0.5),
+                },
+                Vec3::new(0.0, 0.5, 0.0),
+            ))
+            .unwrap();
+        let upper = world
+            .spawn(dynamic(
+                "upper",
+                Shape::Box {
+                    half_extents: Vec3::splat(0.5),
+                },
+                Vec3::new(0.0, 1.6, 0.0),
+            ))
+            .unwrap();
+        for _ in 0..240 {
+            world.step(1.0 / 120.0);
+        }
+        let lower_body = world.get(lower).unwrap();
+        let upper_body = world.get(upper).unwrap();
+        assert!(lower_body.position.y > 0.35 && lower_body.position.y < 0.7);
+        assert!(upper_body.position.y > 1.25 && upper_body.position.y < 1.65);
+        assert!(upper_body.position.y - lower_body.position.y > 0.8);
+    }
+}
