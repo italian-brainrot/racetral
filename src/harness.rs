@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    action::AppAction,
     physics::PhysicsWorld,
     rendering::{CameraPose, CameraTransform, OffscreenTarget, SpawnVisual},
 };
@@ -34,6 +35,18 @@ pub struct Scenario {
     pub camera: CameraPose,
     #[serde(default)]
     pub commands: Vec<HarnessCommand>,
+}
+
+impl Default for Scenario {
+    fn default() -> Self {
+        Self {
+            name: default_scenario_name(),
+            tick_rate: default_tick_rate(),
+            gravity: default_gravity(),
+            camera: CameraPose::default(),
+            commands: Vec::new(),
+        }
+    }
 }
 
 fn default_scenario_name() -> String {
@@ -80,6 +93,32 @@ pub enum HarnessCommand {
         target: [f32; 3],
     },
     Clear,
+    /// Navigate to the main menu. This is an application command, not a
+    /// physics command, and is useful in headless menu scenarios.
+    ShowMainMenu,
+    ShowTests,
+    SelectTest {
+        id: String,
+    },
+    /// Select and start a test in one command.
+    RunTest {
+        id: String,
+    },
+    /// Start the test selected by `select_test`.
+    StartTest,
+    /// Invoke the same action as an on-screen button with this ID.
+    Activate {
+        id: String,
+    },
+    Pause,
+    Resume,
+    Restart,
+    Back,
+    /// Wait until the active test has advanced by `ticks` fixed steps. The
+    /// test player continues to run while this command is pending.
+    WaitForTest {
+        ticks: u32,
+    },
     Quit,
 }
 
@@ -111,7 +150,7 @@ pub enum ShapeSpec {
 }
 
 impl ShapeSpec {
-    fn to_shape(&self) -> Result<Shape, String> {
+    pub(crate) fn to_shape(&self) -> Result<Shape, String> {
         match *self {
             Self::Box { half_extents } => Shape::box_with_half_extents(Vec3::from(half_extents)),
             Self::Sphere { radius } => Shape::sphere(radius),
@@ -164,7 +203,7 @@ impl Default for BodySpec {
 }
 
 impl SpawnCommand {
-    fn build_body(&self) -> Result<Body, String> {
+    pub(crate) fn build_body(&self) -> Result<Body, String> {
         let shape = self.shape.to_shape()?;
         let spec = &self.body;
         let position = Vec3::from(spec.position);
@@ -214,6 +253,18 @@ pub struct Harness {
     pub waiting_for_screenshot: bool,
     pub pending_screenshot: Option<PathBuf>,
     pub render_enabled: bool,
+    /// True for the manually pumped, no-OS-window executable loop.
+    pub headless: bool,
+    /// Interactive scenarios stay alive after their command queue is empty.
+    /// Windowed mode always uses this; headless scenarios finish automatically.
+    pub wait_for_commands: bool,
+    /// Set when an automation command should not be followed by a playback
+    /// tick in the same frame. This makes screenshot/snapshot ordering exact.
+    pub skip_playback: bool,
+    /// True while a TestPlayer scenario is running or paused. Headless
+    /// scenarios use this to avoid exiting between automation commands.
+    pub playback_active: bool,
+    wait_until_tick: Option<u64>,
     screenshot_receiver: Option<Mutex<Receiver<Result<PathBuf, String>>>>,
 }
 
@@ -231,6 +282,11 @@ impl Harness {
             waiting_for_screenshot: false,
             pending_screenshot: None,
             render_enabled: true,
+            headless: true,
+            wait_for_commands: false,
+            skip_playback: false,
+            playback_active: false,
+            wait_until_tick: None,
             screenshot_receiver: None,
         })
     }
@@ -252,6 +308,8 @@ impl Harness {
         self.waiting_for_screenshot = false;
         self.screenshot_receiver = None;
         self.pending_screenshot = None;
+        self.wait_until_tick = None;
+        self.playback_active = false;
     }
 
     /// Poll the observer channel after a manually pumped Bevy frame.
@@ -359,23 +417,53 @@ impl Plugin for HarnessPlugin {
     }
 }
 
+fn send_action(harness: &mut Harness, actions: &mut MessageWriter<AppAction>, action: AppAction) {
+    harness.wait_for_commands = true;
+    harness.skip_playback = true;
+    actions.write(action);
+}
+
 #[allow(clippy::too_many_arguments)]
-fn run_harness(
+pub(crate) fn run_harness(
     mut commands: Commands,
     mut harness: ResMut<Harness>,
     mut physics: ResMut<PhysicsWorld>,
     mut spawn_events: MessageWriter<SpawnVisual>,
     mut camera_events: MessageWriter<CameraTransform>,
+    mut actions: MessageWriter<AppAction>,
     target: Option<Res<OffscreenTarget>>,
 ) {
     if harness.done || harness.waiting_for_screenshot {
         return;
     }
+    harness.skip_playback = false;
+
+    // A wait command is consumed when it is first seen. While it is pending,
+    // the test player is allowed to advance on subsequent frames.
+    if let Some(target_tick) = harness.wait_until_tick {
+        if !harness.playback_active {
+            harness.fail("test completed before wait_for_test finished".into());
+            return;
+        }
+        if physics.tick < target_tick {
+            return;
+        }
+        harness.wait_until_tick = None;
+        emit(json!({"type": "wait_for_test_complete", "tick": physics.tick}));
+    }
+
     let Some(command) = harness.commands.pop_front() else {
-        harness.done = true;
-        emit(json!({"type": "complete", "scenario": harness.scenario_name}));
+        // Scripted headless runs finish at the end of their queue. Windowed
+        // mode instead remains on the current menu until the user closes it.
+        if (harness.headless && !harness.playback_active) || !harness.wait_for_commands {
+            harness.done = true;
+            emit(json!({"type": "complete", "scenario": harness.scenario_name}));
+        }
         return;
     };
+    if !matches!(&command, HarnessCommand::WaitForTest { .. }) {
+        harness.skip_playback = true;
+    }
 
     let result: Result<(), String> = (|| {
         match command {
@@ -486,6 +574,48 @@ fn run_harness(
                 physics.clear();
                 harness.names.clear();
                 emit(json!({"type": "cleared"}));
+            }
+            HarnessCommand::ShowMainMenu => {
+                send_action(&mut harness, &mut actions, AppAction::ShowMainMenu);
+            }
+            HarnessCommand::ShowTests => {
+                send_action(&mut harness, &mut actions, AppAction::ShowTests);
+            }
+            HarnessCommand::SelectTest { id } => {
+                send_action(&mut harness, &mut actions, AppAction::SelectTest(id));
+            }
+            HarnessCommand::RunTest { id } => {
+                send_action(&mut harness, &mut actions, AppAction::RunTest(id));
+            }
+            HarnessCommand::StartTest => {
+                send_action(&mut harness, &mut actions, AppAction::StartTest);
+            }
+            HarnessCommand::Activate { id } => {
+                send_action(&mut harness, &mut actions, AppAction::Activate(id));
+            }
+            HarnessCommand::Pause => {
+                send_action(&mut harness, &mut actions, AppAction::Pause);
+            }
+            HarnessCommand::Resume => {
+                send_action(&mut harness, &mut actions, AppAction::Resume);
+            }
+            HarnessCommand::Restart => {
+                send_action(&mut harness, &mut actions, AppAction::Restart);
+            }
+            HarnessCommand::Back => {
+                send_action(&mut harness, &mut actions, AppAction::Back);
+            }
+            HarnessCommand::WaitForTest { ticks } => {
+                if !harness.playback_active {
+                    return Err("wait_for_test requires an active physics test".into());
+                }
+                if ticks > 0 {
+                    harness.wait_until_tick = Some(physics.tick.saturating_add(u64::from(ticks)));
+                    emit(json!({
+                        "type": "wait_for_test",
+                        "target_tick": harness.wait_until_tick,
+                    }));
+                }
             }
             HarnessCommand::Quit => {
                 harness.done = true;

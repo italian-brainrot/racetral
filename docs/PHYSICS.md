@@ -63,6 +63,11 @@ The broad phase reports its most recent candidate count as
 `World::broad_phase_candidate_pairs`; this is a diagnostic, not a solver
 accuracy guarantee.
 
+The interactive Tests menu also exposes visual versions of sphere settling,
+box stacking, and cylinder rolling in `scenarios/tests/`. These use the same
+physics world and scenario commands as the headless harness; they are not a
+separate rendering-only simulation.
+
 The next physics iterations should focus on rotated/stacked body regression
 tests, warm starting, sleeping, CCD, and then the vehicle-specific contact
 model. Gameplay and rendering should continue to consume the same world API

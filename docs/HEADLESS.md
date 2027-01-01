@@ -2,30 +2,48 @@
 
 ## Running
 
+Open the interactive menu with a normal window:
+
 ```bash
-cargo run -- --headless --scenario scenarios/physics_sandbox.json \
-  --output-dir artifacts/sandbox
+cargo run
 ```
 
-No game window is created. The app disables winit and renders a camera into a
-GPU `Image` render target. It does not need Xvfb, a window manager, keypress
-injection, or focus changes. `--no-render` omits the renderer for fast tests
-and emits `screenshot_skipped` events for screenshot commands; use the default
-rendering mode when you need actual PNGs.
+Run the same application without creating an OS window by supplying a scenario:
 
-Use `--scenario -` to read a scenario from stdin. `--width` and `--height`
-control the offscreen image size. Output paths in commands are relative to
-`--output-dir` unless they are absolute.
+```bash
+cargo run -- --headless --scenario scenarios/menu_tests.json \
+  --output-dir artifacts/menu
+```
+
+No game window, Xvfb, window manager, keypress injection, or focus change is
+needed. The app disables winit in headless mode and renders a camera into a GPU
+`Image` render target. UI roots explicitly target that camera, so screenshots
+include both the menu and the physics scene. `--width` and `--height` control
+the offscreen image size; the UI scales down to fit small captures.
+
+Use `--no-render` for a fast logic-only run:
+
+```bash
+cargo run -- --no-render --scenario scenarios/menu_tests.json \
+  --output-dir artifacts/menu-logic
+```
+
+This omits the renderer and emits `screenshot_skipped` events for screenshot
+commands. Navigation, button activation, test selection, pause/resume, and
+physics snapshots still work. A scenario is required in headless mode; use
+`--scenario -` to read JSON from stdin. Output paths in commands are relative
+to `--output-dir` unless they are absolute.
 
 The program prints one machine-readable line per event:
 
 ```text
 RACETRAL_EVENT {"type":"spawned","id":"box","body_id":1}
 RACETRAL_EVENT {"type":"stepped","ticks":180,"tick":180}
+RACETRAL_EVENT {"type":"screen","screen":"tests"}
 RACETRAL_EVENT {"type":"screenshot","path":"..."}
 ```
 
-Errors are emitted as a `error` event and produce a failing exit status.
+Errors are emitted as an `error` event and produce a failing exit status.
 
 ## Scenario format
 
@@ -59,6 +77,10 @@ ordered command list:
 }
 ```
 
+Legacy physics-only scenarios remain UI-free. To use the menu, include a
+navigation or activation command such as `show_main_menu`, `show_tests`, or
+`activate` in the scenario.
+
 ### Shapes and bodies
 
 Shapes use a `type` tag:
@@ -87,35 +109,94 @@ The optional `body` object accepts:
 - `linear_damping`, `angular_damping` (defaults `0`)
 - `gravity_scale` (default `1`)
 
-An optional top-level `color` is `[r, g, b, a]`, with components in `0..=1`.
+Each spawn can also have a `color` `[r, g, b, a]`, with components in `0..=1`.
 It is visual data and is not stored in the physics body.
 
-### Commands
+### Physics commands
 
 - `spawn`: create a body and its visual. `id` must be unique during the current
   scenario; it is also the name in snapshots.
-- `step`: advance exactly `ticks` fixed physics steps (default `1`). Rendering
-  frame rate does not affect the result.
+- `step`: advance exactly `ticks` fixed physics steps (default `1`). In a
+  legacy scripted scenario this is immediate; in a test player it is paced by
+  the playback clock.
 - `snapshot`: emit the current state as JSON. Optional `path` also writes a
   pretty-printed JSON file.
 - `screenshot`: capture the offscreen camera to `path` (for example `frame.png`)
-  and wait for the asynchronous capture before continuing.
+  and wait for the asynchronous capture before continuing. In `--no-render`
+  mode this emits `screenshot_skipped`.
 - `set_camera`: set `position` and `target` in world space.
 - `clear`: remove all bodies and reset the physics tick and ID map.
 - `quit`: finish successfully after preceding commands complete.
 
-If the command list ends without `quit`, the harness finishes after the last
-command. A snapshot with no `path` is useful for assertions in automation.
+If a legacy command list ends without `quit`, the harness finishes after the
+last command. A snapshot with no `path` is useful for assertions in automation.
+
+### Menu and playback commands
+
+These commands drive the same actions as the on-screen buttons:
+
+- `show_main_menu`: open the main menu.
+- `show_tests`: open the physics test browser.
+- `select_test` with `id`: select a test without starting it.
+- `run_test` with `id`: select and start a test.
+- `start_test`: start the currently selected test.
+- `activate` with `id`: invoke a button action. IDs are `free_play`, `sandbox`,
+  `tests`, `test:<test-id>`, `main_menu`, `menu`, `test_list`, `pause`, and
+  `restart`.
+- `pause` and `resume`: pause or resume the active test. The on-screen
+  Pause/resume button and Space toggle between these states.
+- `restart`: restart the current or selected test.
+- `back`: return to the test browser.
+- `wait_for_test` with `ticks`: wait until the active test advances by that
+  many fixed physics steps. This is the deterministic way to take a screenshot
+  at a chosen simulation time.
+- `quit`: finish the headless scenario.
+
+Built-in test IDs are `sphere-drop`, `box-stack`, and `cylinder-rolling`.
+Test definitions live in `scenarios/tests/` and contain scene/setup commands
+and `step` commands. Screenshots and application navigation belong in the
+outer automation scenario, not in a test definition.
+
+In windowed mode, playback uses a fixed-timestep accumulator and follows the
+frame clock. In the manually pumped headless loop, each playback frame advances
+one fixed tick, making command ordering and screenshots deterministic. A
+headless `run_test` command without a following automation command lets the
+test run to completion before the process exits. If you pause and need later
+commands, include `quit` explicitly.
+
+`scenarios/menu_tests.json` is a complete example:
+
+```json
+{
+  "name": "menu-tests",
+  "commands": [
+    { "type": "show_main_menu" },
+    { "type": "screenshot", "path": "main-menu.png" },
+    { "type": "activate", "id": "tests" },
+    { "type": "screenshot", "path": "tests.png" },
+    { "type": "activate", "id": "test:sphere-drop" },
+    { "type": "wait_for_test", "ticks": 120 },
+    { "type": "screenshot", "path": "sphere-drop.png" },
+    { "type": "snapshot", "path": "sphere-drop-state.json" },
+    { "type": "pause" },
+    { "type": "quit" }
+  ]
+}
+```
 
 ## Development workflow
 
-1. Add or edit a scenario under `scenarios/`.
+1. Add or edit a scenario under `scenarios/` or `scenarios/tests/`.
 2. Run it with `--no-render` to check deterministic state quickly.
 3. Run the normal headless command to inspect the PNG and snapshot.
-4. Use `cargo test --workspace` for solver regression tests and the physics-only
-   subprocess smoke test.
-5. On a machine with a working headless GPU, run the optional capture test:
-   `cargo test --test headless_smoke offscreen_scenario_captures_a_png -- --ignored`.
+4. Use `cargo test --workspace` for solver regression tests and the physics-
+   only/menu subprocess smoke tests.
+5. On a machine with a working headless GPU, run the optional capture tests:
+
+   ```bash
+   cargo test --test headless_smoke menu_scenario_captures_pngs -- --ignored
+   cargo test --test headless_smoke offscreen_scenario_captures_a_png -- --ignored
+   ```
 
 All control and capture happens through this in-engine API; no external window
 manager commands are involved.

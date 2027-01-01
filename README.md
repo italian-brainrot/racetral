@@ -8,6 +8,18 @@ headless-development stage; it does **not** contain cars or gameplay yet.
 
 ```bash
 cargo test --workspace
+cargo run
+```
+
+`cargo run` opens the interactive main menu. It currently has three buttons:
+**Free play**, **Sandbox**, and **Tests**. Free play and Sandbox are placeholders;
+Tests is fully implemented. The test browser includes sphere drop, box stack,
+and cylinder rolling scenarios. During playback, use the on-screen controls or
+**Space** (pause/resume), **R** (restart), and **Escape** (test list).
+
+The physics benchmark and existing scripted scenarios are still available:
+
+```bash
 cargo run -p racetral-physics --release --example cube_benchmark -- 120
 cargo run -- --headless --scenario scenarios/physics_sandbox.json \
   --output-dir artifacts/sandbox
@@ -22,7 +34,22 @@ cargo run -- --no-render --scenario scenarios/physics_sandbox.json \
   --output-dir artifacts/physics-only
 ```
 
-See [docs/HEADLESS.md](docs/HEADLESS.md) for the JSON control API and
+## Menu and headless automation
+
+The same menu, buttons, and test player can be driven without a window or a
+window manager:
+
+```bash
+cargo run -- --headless --scenario scenarios/menu_tests.json \
+  --output-dir artifacts/menu --width 1280 --height 720
+```
+
+This scenario activates the Tests button, selects Sphere drop, waits for an
+exact physics tick, and writes menu/test PNGs and a JSON snapshot. Add
+`--no-render` to run the same control flow quickly; screenshot commands then
+emit `screenshot_skipped` events instead of writing images.
+
+See [docs/HEADLESS.md](docs/HEADLESS.md) for the complete JSON control API and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module boundaries.
 
 ## Layout
@@ -30,10 +57,15 @@ See [docs/HEADLESS.md](docs/HEADLESS.md) for the JSON control API and
 - `crates/physics`: pure Rust rigid-body world, shapes, collision detection,
   spatial-hash broad phase, revolute joints, queued torque, and the
   sequential-impulse solver. It has no Bevy dependency.
+- `src/app.rs`: main menu, test registry/browser, playback, and shared button
+  actions.
+- `src/harness.rs`: scenario commands, headless navigation, JSON snapshots,
+  and screenshot capture.
 - `src/physics.rs`: Bevy resource owning the physics world.
-- `src/rendering.rs`: offscreen camera, lights, meshes, and transform sync.
-- `src/harness.rs`: scenario commands, JSON snapshots, and screenshot capture.
-- `scenarios`: reproducible physics scenes for future development sessions.
+- `src/rendering.rs`: windowed/offscreen cameras, lights, meshes, and transform
+  sync.
+- `scenarios`: reproducible physics scenes and headless menu automation.
+- `scenarios/tests`: built-in visual physics tests loaded by the test browser.
 
 The initial shapes are boxes, spheres, capsules, and cylinders. Static and
 dynamic bodies support mass, friction, restitution, damping, gravity scale,

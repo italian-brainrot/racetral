@@ -1,0 +1,16 @@
+{
+  "name": "menu-tests",
+  "tick_rate": 120,
+  "commands": [
+    { "type": "show_main_menu" },
+    { "type": "screenshot", "path": "main-menu.png" },
+    { "type": "activate", "id": "tests" },
+    { "type": "screenshot", "path": "tests.png" },
+    { "type": "activate", "id": "test:sphere-drop" },
+    { "type": "wait_for_test", "ticks": 120 },
+    { "type": "screenshot", "path": "sphere-drop.png" },
+    { "type": "snapshot", "path": "sphere-drop-state.json" },
+    { "type": "pause" },
+    { "type": "quit" }
+  ]
+}

@@ -45,6 +45,9 @@ pub struct RenderConfig {
     pub width: u32,
     pub height: u32,
     pub camera: CameraPose,
+    /// Render into an image instead of the primary OS window. Headless UI
+    /// roots use this camera as their explicit UI target.
+    pub headless: bool,
 }
 
 /// Handle to the image rendered by the offscreen camera.
@@ -101,24 +104,33 @@ fn setup_offscreen_renderer(
     config: Res<RenderConfig>,
     mut target: ResMut<OffscreenTarget>,
 ) {
-    let mut image = Image::new_target_texture(
-        config.width,
-        config.height,
-        TextureFormat::Rgba8UnormSrgb,
-        None,
-    );
-    // The image is rendered in the render world and read back by Bevy's
-    // screenshot system; it is not attached to an OS window.
-    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
-    let image = images.add(image);
-    let camera = commands
-        .spawn((
-            Camera3d::default(),
-            RenderTarget::Image(image.clone().into()),
-            config.camera.transform(),
-        ))
-        .id();
-    target.image = Some(image);
+    let camera = if config.headless {
+        let mut image = Image::new_target_texture(
+            config.width,
+            config.height,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        );
+        // The image is rendered in the render world and read back by Bevy's
+        // screenshot system; it is not attached to an OS window.
+        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        let image = images.add(image);
+        let camera = commands
+            .spawn((
+                Camera3d::default(),
+                RenderTarget::Image(image.clone().into()),
+                config.camera.transform(),
+            ))
+            .id();
+        target.image = Some(image);
+        camera
+    } else {
+        // Windowed mode uses the normal primary-window render target. The
+        // same camera also provides the default target for the UI roots.
+        commands
+            .spawn((Camera3d::default(), config.camera.transform()))
+            .id()
+    };
     target.camera = Some(camera);
 
     commands.spawn((
