@@ -17,6 +17,8 @@ Tests is fully implemented. The test browser includes sphere drop, box stack,
 cylinder rolling, the 1,000-cube benchmark, and the four-wheel car rear-torque
 regression. During playback, use the on-screen controls or
 **Space** (pause/resume), **R** (restart), and **Escape** (test list).
+Physics bodies use a shared, mipmapped grid texture while retaining their
+scenario colors, making translation and rotation easier to inspect.
 
 The physics benchmark and existing scripted scenarios are still available:
 

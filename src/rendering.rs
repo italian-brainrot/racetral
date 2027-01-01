@@ -1,6 +1,9 @@
 use bevy::{
-    asset::RenderAssetUsages, camera::RenderTarget, prelude::*,
-    render::render_resource::TextureFormat,
+    asset::RenderAssetUsages,
+    camera::RenderTarget,
+    image::ImageSampler,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use racetral_physics::{BodyId, Shape};
 use serde::Deserialize;
@@ -76,6 +79,11 @@ pub struct BodyVisual {
     pub body_id: BodyId,
 }
 
+/// Shared by all physics body materials. Keeping one texture avoids creating
+/// an image for every cube in the benchmark scene.
+#[derive(Resource)]
+struct GridTexture(Handle<Image>);
+
 pub struct RenderingPlugin {
     pub config: RenderConfig,
 }
@@ -84,7 +92,7 @@ impl Plugin for RenderingPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.config)
             .init_resource::<OffscreenTarget>()
-            .add_systems(Startup, setup_offscreen_renderer)
+            .add_systems(Startup, (setup_grid_texture, setup_offscreen_renderer))
             .add_systems(
                 PostUpdate,
                 (
@@ -96,6 +104,87 @@ impl Plugin for RenderingPlugin {
                     .chain(),
             );
     }
+}
+
+const GRID_TEXTURE_SIZE: u32 = 128;
+const GRID_CELLS: u32 = 8;
+const GRID_LINE_WIDTH: u32 = 2;
+
+/// A light grid with dark lines, multiplied by each body's existing color.
+/// The light cells keep dark bodies visible while the lines make rotation and
+/// translation apparent without requiring an external image asset.
+fn grid_texture() -> Image {
+    let cell_size = GRID_TEXTURE_SIZE / GRID_CELLS;
+    let mut base = vec![0; (GRID_TEXTURE_SIZE * GRID_TEXTURE_SIZE * 4) as usize];
+
+    for y in 0..GRID_TEXTURE_SIZE {
+        for x in 0..GRID_TEXTURE_SIZE {
+            let on_line = x % cell_size < GRID_LINE_WIDTH || y % cell_size < GRID_LINE_WIDTH;
+            let value = if on_line { 35 } else { 220 };
+            let offset = ((y * GRID_TEXTURE_SIZE + x) * 4) as usize;
+            base[offset..offset + 3].fill(value);
+            base[offset + 3] = 255;
+        }
+    }
+
+    let mut image = Image::new(
+        Extent3d {
+            width: GRID_TEXTURE_SIZE,
+            height: GRID_TEXTURE_SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        base.clone(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+
+    // Bevy uploads all mip levels when the descriptor declares them. Box
+    // filtering here prevents the grid from shimmering on distant cubes.
+    let mut level = base;
+    let mut size = GRID_TEXTURE_SIZE;
+    let mut mip_level_count = 1;
+    while size > 1 {
+        level = downsample_rgba(&level, size);
+        image
+            .data
+            .as_mut()
+            .expect("grid image has pixel data")
+            .extend_from_slice(&level);
+        size /= 2;
+        mip_level_count += 1;
+    }
+    image.texture_descriptor.mip_level_count = mip_level_count;
+    image.sampler = ImageSampler::linear();
+    image
+}
+
+fn downsample_rgba(source: &[u8], size: u32) -> Vec<u8> {
+    let next_size = size / 2;
+    let mut target = vec![0; (next_size * next_size * 4) as usize];
+
+    for y in 0..next_size {
+        for x in 0..next_size {
+            for channel in 0..4 {
+                let mut sum = 0_u32;
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let source_x = x * 2 + dx;
+                        let source_y = y * 2 + dy;
+                        let offset = ((source_y * size + source_x) * 4 + channel) as usize;
+                        sum += source[offset] as u32;
+                    }
+                }
+                let offset = ((y * next_size + x) * 4 + channel) as usize;
+                target[offset] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    target
+}
+
+fn setup_grid_texture(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    commands.insert_resource(GridTexture(images.add(grid_texture())));
 }
 
 fn setup_offscreen_renderer(
@@ -156,6 +245,7 @@ fn spawn_visuals(
     mut events: MessageReader<SpawnVisual>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    grid: Res<GridTexture>,
     physics: Res<PhysicsWorld>,
 ) {
     for event in events.read() {
@@ -177,6 +267,7 @@ fn spawn_visuals(
         let color = event.color;
         let material = materials.add(StandardMaterial {
             base_color: Color::srgba(color[0], color[1], color[2], color[3]),
+            base_color_texture: Some(grid.0.clone()),
             ..default()
         });
         commands.spawn((
@@ -222,5 +313,34 @@ fn sync_camera(
         for mut transform in &mut query {
             *transform = event.pose.transform();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_texture_has_complete_opaque_mip_chain() {
+        let image = grid_texture();
+        let levels = image.texture_descriptor.mip_level_count;
+        assert_eq!(levels, 8);
+
+        let data = image.data.expect("grid image has pixel data");
+        let expected_len = (0..levels)
+            .map(|level| {
+                let size = GRID_TEXTURE_SIZE >> level;
+                (size * size * 4) as usize
+            })
+            .sum::<usize>();
+        assert_eq!(data.len(), expected_len);
+        assert!(data.iter().skip(3).step_by(4).all(|&alpha| alpha == 255));
+
+        let pixel = |x: u32, y: u32| {
+            let offset = ((y * GRID_TEXTURE_SIZE + x) * 4) as usize;
+            [data[offset], data[offset + 1], data[offset + 2]]
+        };
+        assert_eq!(pixel(0, 0), [35, 35, 35]);
+        assert_eq!(pixel(4, 4), [220, 220, 220]);
     }
 }
