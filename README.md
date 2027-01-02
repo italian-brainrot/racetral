@@ -84,10 +84,15 @@ models and deformation variants, including three-way comparison videos:
 python3 tools/impact_videos.py --binary target/release/racetral
 ```
 
-The clips, source scenarios, frames, snapshots, and manifest are written under
-`artifacts/deformation/impact_videos/`. FFmpeg and ffprobe are required for
-encoding and validation. See [docs/IMPACT_VIDEOS.md](docs/IMPACT_VIDEOS.md) for
-the scenario geometry and timing.
+The clips use true overhead cameras and continue through a measured settling
+phase. The approach and impact retain the original settings; a separate
+post-impact command damps only the capture settling phase. Adaptive source
+frames are expanded to constant-rate playback, and all variants in a comparison
+share the same timeline. The clips, source scenarios, frames, snapshots, and
+manifest are written under `artifacts/deformation/impact_videos/`. FFmpeg and
+ffprobe are required for encoding and validation. See
+[docs/IMPACT_VIDEOS.md](docs/IMPACT_VIDEOS.md) for the scenario geometry,
+settling thresholds, timing, and validation.
 
 For a release-mode benchmark through the real headless loop, build the binary
 and run the Python driver (rendered offscreen mode is the default):
@@ -175,8 +180,9 @@ part names, deformation behavior, and rebuild commands.
   a conservative 60 Hz screening summary.
 - `tools/pole_impact_screenshots.py`: generates elevated pole-impact rest/dent
   screenshots and snapshots for all model/variant combinations.
-- `tools/impact_videos.py`: captures and encodes slow-motion pole and 45-degree
-  wall impacts, including three-way comparison videos.
+- `tools/impact_videos.py`: captures and encodes slow-motion, fully settled
+  overhead pole and 45-degree wall impacts, including aligned three-way
+  comparison videos.
 - `tools/benchmark_deformation_direct.py`: measures pure `World::step` solver
   timings separately from rendered/update-loop performance.
 - `docs/IMPACT_VIDEOS.md`: impact-video scenarios, timing, and validation.

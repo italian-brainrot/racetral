@@ -38,8 +38,22 @@ fn default_camera_target() -> [f32; 3] {
 
 impl CameraPose {
     pub fn transform(self) -> Transform {
-        Transform::from_translation(Vec3::from(self.position))
-            .looking_at(Vec3::from(self.target), Vec3::Y)
+        let position = Vec3::from(self.position);
+        let target = Vec3::from(self.target);
+        let direction = target - position;
+        // `looking_at` needs an up vector perpendicular to the view direction.
+        // Y is the normal gameplay default, but it is parallel to an exactly
+        // vertical view. Use Z for that case so true top-down cameras remain
+        // finite instead of producing a singular rotation.
+        let up = if direction.x.abs() <= 1.0e-6
+            && direction.z.abs() <= 1.0e-6
+            && direction.y.abs() > 1.0e-6
+        {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        Transform::from_translation(position).looking_at(target, up)
     }
 }
 
@@ -319,6 +333,23 @@ fn sync_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn top_down_camera_transform_is_finite() {
+        let pose = CameraPose {
+            position: [0.0, 20.0, 2.0],
+            target: [0.0, 0.0, 2.0],
+        };
+        let transform = pose.transform();
+        assert!(transform.translation.is_finite());
+        assert!(transform.rotation.is_finite());
+        let forward = transform.rotation * -Vec3::Z;
+        let right = transform.rotation * Vec3::X;
+        let up = transform.rotation * Vec3::Y;
+        assert!(forward.y < -0.999);
+        assert!(right.x < -0.999);
+        assert!(up.z > 0.999);
+    }
 
     #[test]
     fn grid_texture_has_complete_opaque_mip_chain() {

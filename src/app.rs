@@ -18,7 +18,7 @@ use crate::{
     action::AppAction,
     harness::{
         Harness, HarnessCommand, Scenario, SpawnCommand, apply_step_torques, emit, run_harness,
-        snapshot_json, spawn_model_command_with_names,
+        snapshot_json_impl, spawn_model_command_with_names,
     },
     model_rendering::SpawnModelVisual,
     physics::{ModelAssets, ModelInstances, PhysicsWorld},
@@ -551,6 +551,21 @@ fn advance_test(
                     body.reset();
                     player.commands.pop_front();
                 }
+                HarnessCommand::SetDeformationDamping { id, damping } => {
+                    if !damping.is_finite() || damping < 0.0 {
+                        return Err("deformation damping must be finite and non-negative".into());
+                    }
+                    let body = physics
+                        .soft_body_named_mut(&id)
+                        .ok_or_else(|| format!("unknown deformable model '{id}'"))?;
+                    body.settings.damping = damping;
+                    player.commands.pop_front();
+                    emit(json!({
+                        "type": "deformation_damping_set",
+                        "id": id,
+                        "damping": damping,
+                    }));
+                }
                 HarnessCommand::SetCamera { position, target } => {
                     if !Vec3::from(position).is_finite() || !Vec3::from(target).is_finite() {
                         return Err("camera position and target must be finite".into());
@@ -560,8 +575,11 @@ fn advance_test(
                     });
                     player.commands.pop_front();
                 }
-                HarnessCommand::Snapshot { path } => {
-                    write_test_snapshot(&player, &harness, &physics, path)?;
+                HarnessCommand::Snapshot {
+                    path,
+                    include_particles,
+                } => {
+                    write_test_snapshot(&player, &harness, &physics, path, include_particles)?;
                     player.commands.pop_front();
                 }
                 HarnessCommand::Clear => {
@@ -734,8 +752,9 @@ fn write_test_snapshot(
     harness: &Harness,
     physics: &PhysicsWorld,
     path: Option<std::path::PathBuf>,
+    include_particles: bool,
 ) -> Result<(), String> {
-    let snapshot = snapshot_json(&physics.0);
+    let snapshot = snapshot_json_impl(&physics.0, include_particles);
     let path = path.map(|path| harness.resolve_path(&path));
     if let Some(path) = &path {
         if let Some(parent) = path.parent() {

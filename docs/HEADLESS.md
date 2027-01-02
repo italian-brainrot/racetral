@@ -128,11 +128,17 @@ models use their GLB materials instead.
   Anchors and axes use each body's local coordinates, matching the physics
   API. Joints are solved by the same world as contacts and torque.
 - `snapshot`: emit the current state as JSON. Optional `path` also writes a
-  pretty-printed JSON file.
+  pretty-printed JSON file. Set `include_particles: true` for physics-only
+  settling probes that need every particle position; ordinary snapshots keep
+  the compact diagnostic representation.
 - `screenshot`: capture the offscreen camera to `path` (for example `frame.png`)
   and wait for the asynchronous capture before continuing. In `--no-render`
   mode this emits `screenshot_skipped`.
-- `set_camera`: set `position` and `target` in world space.
+- `set_camera`: set `position` and `target` in world space. Exactly vertical
+  poses are supported; the renderer chooses a perpendicular up vector.
+- `set_deformation_damping`: set `id` and a finite, non-negative `damping` rate
+  on an existing soft body. This can be placed after an impact screenshot to
+  preserve the approach while damping a demonstration's settling phase.
 - `clear`: remove all rigid and soft bodies, reset the physics tick and ID maps,
   and clear model visual instances. Use it between independent benchmark runs.
 - `quit`: finish successfully after preceding commands complete.
@@ -225,9 +231,11 @@ primitives, not a replacement for contact-driven gameplay damage.
 
 Snapshots include a `soft_bodies` array in addition to ordinary rigid `bodies`.
 Each soft-body entry includes its variant/settings, particle count and finiteness,
-mass, maximum displacement, particle/render bounds, binding diagnostics, and
-render/collision mesh counts and finiteness. Collision vertices are sampled in
-the JSON; the full render mesh is not serialized.
+mass, maximum displacement, particle/render bounds, particle center, velocity
+finiteness and speed statistics, binding diagnostics, and render/collision mesh
+counts and finiteness. Collision vertices are sampled in the JSON; the full
+render mesh is not serialized. Dense probes additionally include
+`particle_positions` when requested.
 
 `benchmark_deformation` takes:
 
@@ -291,11 +299,14 @@ python3 tools/impact_videos.py --binary target/release/racetral
 
 This writes individual MP4s, three-way comparison MP4s, source scenarios,
 frame PNGs, snapshots, and logs under `artifacts/deformation/impact_videos/`.
-The default playback is 4× slow motion (60 simulation ticks/s captured and
-played at 15 fps). FFmpeg and ffprobe are required only for encoding and
-validation; all scene capture uses the in-engine screenshot API. See
-[IMPACT_VIDEOS.md](IMPACT_VIDEOS.md) for the wall geometry, timing, output
-layout, filters, and validation tests.
+The cameras are fully overhead, and each clip continues through a measured
+settling phase. Adaptive source frames are expanded to constant-rate playback;
+the default quantum of 1 gives 4× slow motion at 15 fps, and all variants in a
+comparison share the same timeline. FFmpeg and ffprobe are required only for
+encoding and validation; all scene capture uses the in-engine screenshot API.
+See [IMPACT_VIDEOS.md](IMPACT_VIDEOS.md) for the wall geometry, post-impact
+damping, settling thresholds, timing, output layout, filters, and validation
+tests.
 
 For repeated end-to-end measurements, build a release binary and run
 `tools/benchmark_deformation.py`. Rendered offscreen mode is the default:

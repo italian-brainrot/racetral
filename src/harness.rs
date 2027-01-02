@@ -90,6 +90,13 @@ pub enum HarnessCommand {
     ResetDeformation {
         id: String,
     },
+    /// Change only the velocity damping rate of an existing soft body.
+    /// This is useful for demonstrations that want an undamped approach
+    /// followed by a damped settling phase without changing the impact setup.
+    SetDeformationDamping {
+        id: String,
+        damping: f32,
+    },
     BenchmarkDeformation(DeformationBenchmarkCommand),
     AddRevoluteJoint(RevoluteJointSpec),
     Step {
@@ -101,6 +108,10 @@ pub enum HarnessCommand {
     },
     Snapshot {
         path: Option<PathBuf>,
+        /// Include every particle position for physics-only settling probes.
+        /// Normal snapshots keep the compact diagnostic representation.
+        #[serde(default)]
+        include_particles: bool,
     },
     Screenshot {
         path: PathBuf,
@@ -486,6 +497,10 @@ pub fn emit(value: Value) {
 }
 
 pub fn snapshot_json(world: &World) -> Value {
+    snapshot_json_impl(world, false)
+}
+
+pub(crate) fn snapshot_json_impl(world: &World, include_particles: bool) -> Value {
     let bodies = world
         .bodies()
         .map(|body| {
@@ -538,12 +553,38 @@ pub fn snapshot_json(world: &World) -> Value {
                 maximum = maximum.max(*position);
             }
             let particle_positions = body.particle_positions();
+            let particle_velocities = body.particle_velocities();
             let mut particle_minimum = Vec3::splat(f32::INFINITY);
             let mut particle_maximum = Vec3::splat(f32::NEG_INFINITY);
+            let mut particle_center = Vec3::ZERO;
             for position in &particle_positions {
                 particle_minimum = particle_minimum.min(*position);
                 particle_maximum = particle_maximum.max(*position);
+                particle_center += *position;
             }
+            if !particle_positions.is_empty() {
+                particle_center /= particle_positions.len() as f32;
+            }
+            let mut max_particle_speed = 0.0_f32;
+            let mut speed_sum = 0.0_f32;
+            let mut velocities_finite = true;
+            for velocity in &particle_velocities {
+                let speed = velocity.length();
+                if !speed.is_finite() {
+                    velocities_finite = false;
+                    max_particle_speed = f32::INFINITY;
+                    break;
+                }
+                max_particle_speed = max_particle_speed.max(speed);
+                speed_sum += speed;
+            }
+            let mean_particle_speed = if velocities_finite && !particle_velocities.is_empty() {
+                speed_sum / particle_velocities.len() as f32
+            } else if velocities_finite {
+                0.0
+            } else {
+                f32::INFINITY
+            };
             let min_vertex = positions
                 .iter()
                 .enumerate()
@@ -561,7 +602,7 @@ pub fn snapshot_json(world: &World) -> Value {
                 .iter()
                 .map(|position| vec_array(*position))
                 .collect::<Vec<_>>();
-            json!({
+            let mut body_json = json!({
                 "id": body.name,
                 "soft_body_id": body.id.get(),
                 "variant": body.variant,
@@ -579,6 +620,10 @@ pub fn snapshot_json(world: &World) -> Value {
                 "max_displacement": body.max_displacement(),
                 "current_aabb": {"min": vec_array(minimum), "max": vec_array(maximum)},
                 "particle_aabb": {"min": vec_array(particle_minimum), "max": vec_array(particle_maximum)},
+                "particle_center": vec_array(particle_center),
+                "particle_velocity_finite": velocities_finite,
+                "max_particle_speed": max_particle_speed,
+                "mean_particle_speed": mean_particle_speed,
                 "max_binding_offset": body.max_binding_offset(),
                 "min_vertex": min_vertex,
                 "min_vertex_offset": body.binding_offset(min_vertex).map(vec_array),
@@ -593,7 +638,14 @@ pub fn snapshot_json(world: &World) -> Value {
                     "vertices_sample": collision_vertices,
                     "finite": collision_positions.iter().all(|position| position.is_finite()),
                 },
-            })
+            });
+            if include_particles {
+                body_json["particle_positions"] = json!(particle_positions
+                    .iter()
+                    .map(|position| vec_array(*position))
+                    .collect::<Vec<_>>());
+            }
+            body_json
         })
         .collect::<Vec<_>>();
     json!({
@@ -762,6 +814,20 @@ pub(crate) fn run_harness(
                 body.reset();
                 emit(json!({"type": "deformation_reset", "id": id}));
             }
+            HarnessCommand::SetDeformationDamping { id, damping } => {
+                if !damping.is_finite() || damping < 0.0 {
+                    return Err("deformation damping must be finite and non-negative".into());
+                }
+                let body = physics
+                    .soft_body_named_mut(&id)
+                    .ok_or_else(|| format!("unknown deformable model '{id}'"))?;
+                body.settings.damping = damping;
+                emit(json!({
+                    "type": "deformation_damping_set",
+                    "id": id,
+                    "damping": damping,
+                }));
+            }
             HarnessCommand::BenchmarkDeformation(spec) => {
                 benchmark_deformation_command(
                     &spec,
@@ -792,8 +858,11 @@ pub(crate) fn run_harness(
                     "tick": physics.tick,
                 }));
             }
-            HarnessCommand::Snapshot { path } => {
-                let snapshot = snapshot_json(&physics.0);
+            HarnessCommand::Snapshot {
+                path,
+                include_particles,
+            } => {
+                let snapshot = snapshot_json_impl(&physics.0, include_particles);
                 let path = path.map(|path| harness.resolve_path(&path));
                 if let Some(path) = &path {
                     if let Some(parent) = path.parent() {
@@ -1258,5 +1327,30 @@ mod tests {
             panic!("expected spawn command");
         };
         assert_eq!(spawn.body.mass, 2.0);
+    }
+
+    #[test]
+    fn scenario_deserializes_post_impact_damping_and_dense_snapshots() {
+        let scenario: Scenario = serde_json::from_str(
+            r#"{
+                "commands": [
+                    {"type": "set_deformation_damping", "id": "car", "damping": 20.0},
+                    {"type": "snapshot", "path": "state.json", "include_particles": true}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            &scenario.commands[0],
+            HarnessCommand::SetDeformationDamping { id, damping }
+                if id == "car" && *damping == 20.0
+        ));
+        assert!(matches!(
+            &scenario.commands[1],
+            HarnessCommand::Snapshot {
+                include_particles,
+                ..
+            } if *include_particles
+        ));
     }
 }
