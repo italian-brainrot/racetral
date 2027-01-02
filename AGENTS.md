@@ -79,4 +79,5 @@ In free play you pick any unlocked car, map, select any gamemode, and you can pi
 - Game engine - Rust (Bevy), with a fully custom physics engine.
 - To simplify the development of large amount of content, everything should be moddable, and all base content in the game should also be implemented as mods. Make it easy to add new vehicles, maps and other types of content.
 - All screenshot/keypress tests should be performed through special API in game, not by sending commands to window manager.
+- Reject workarounds and fix root causes.
 - This is a big project and we will be working on it in increments.
