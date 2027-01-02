@@ -108,10 +108,14 @@ The optional `body` object accepts:
 - `friction` (default `0.5`), `restitution` (default `0`)
 - `linear_damping`, `angular_damping` (defaults `0`)
 - `gravity_scale` (default `1`)
+- `collision_enabled` (default `true`); attached wheel carriers are disabled
+  automatically by `attach_soft_wheel`
 
 Each rigid `spawn` can also have a `color` `[r, g, b, a]`, with components in
-`0..=1`. It is visual data and is not stored in the physics body. Imported
-models use their GLB materials instead.
+`0..=1`, and an optional `visual_shape` using the same shape schema. The visual
+shape is presentation only; physics continues to use `shape`. This lets a soft
+wheel show a small rigid rim inside its larger deformable tire. Imported models
+use their GLB materials instead.
 
 ### Physics commands
 
@@ -136,6 +140,9 @@ models use their GLB materials instead.
   mode this emits `screenshot_skipped`.
 - `set_camera`: set `position` and `target` in world space. Exactly vertical
   poses are supported; the renderer chooses a perpendicular up vector.
+- `follow_camera`: set the camera from `body`, a position `offset`, and a
+  `target_offset`, both relative to that body's current origin. This is a
+  presentation command and does not affect physics.
 - `set_deformation_damping`: set `id` and a finite, non-negative `damping` rate
   on an existing soft body. This can be placed after an impact screenshot to
   preserve the approach while damping a demonstration's settling phase.
@@ -190,6 +197,11 @@ from the physics collision LOD.
   not themselves mesh primitives, so use a primitive name or a role such as
   `deformable_body_shell`, not the group name `BODY`. Selecting parts changes
   the combined mesh, not the vehicle dynamics model.
+- `attach_soft_wheel` connects an existing `spawn_model` tire `id` to a rigid
+  cylinder carrier `body`. The command replaces the automatic particle layout
+  with a coarse radial tread and disables the carrier's ordinary collision
+  shape. The carrier remains available to torque and revolute-joint commands.
+  See [SOFT_WHEELS.md](SOFT_WHEELS.md) for settings and solver details.
 - `settings` is optional and uses these defaults when fields are omitted:
 
 | Setting | Default | Meaning |
@@ -204,10 +216,11 @@ from the physics collision LOD.
 | `collision_vertex_limit` | `4096` | Vertex budget for the automatic collision LOD. Zero disables binding contacts while retaining particle contacts and the full render mesh. |
 
 The three variants are renderer-independent approximations, not complete AVBD
-or AGIPC implementations. Rigid bodies are kinematic obstacles for soft-body
-contacts (there is no two-way soft/rigid response), and there is no self-collision
-within one soft body. See [docs/PHYSICS.md](docs/PHYSICS.md) for the detailed
-limitations.
+or AGIPC implementations. Ordinary rigid bodies are kinematic obstacles for
+soft-body contacts. Attached soft wheels are the two-way-carrier exception;
+there is still no self-collision within one soft body. See
+[PHYSICS.md](PHYSICS.md) and [SOFT_WHEELS.md](SOFT_WHEELS.md)
+for the detailed limitations and wheel adapter.
 
 A successful spawn emits `model_spawned` with the model, soft-body ID, variant,
 particle count, and selected part count.
@@ -286,9 +299,9 @@ It writes `artifacts/deformation/pole_impact/<model>/<variant>/` with generated
 `scenario.json`, `process.log`, and rest/impact PNG and JSON files. The scenario
 uses a static cylinder pole, a gravity-enabled horizontal approach starting
 above the floor, and an angled camera; `--model` and `--variant` can limit a run
-to one combination. The cylinder/point-contact approximation and the lack of
-two-way soft/rigid response still apply, so these are deformation demonstrations
-rather than a complete crash simulator.
+to one combination. The cylinder/point-contact approximation and ordinary
+soft-body contacts' lack of two-way response still apply, so these are
+deformation demonstrations rather than a complete crash simulator.
 
 To render slow-motion videos of those pole scenarios and matching 45-degree
 wall crashes for every model and deformation variant, use:
@@ -328,7 +341,7 @@ and fails rather than accepting a non-finite/incomplete result.
 **Rendered FPS must be measured separately**: `step_ms` and `--no-render`
 timings are not rendered FPS, and a `--no-render` `median_fps` value must not be
 reported as one. See the measured results section in
-[docs/PHYSICS.md](docs/PHYSICS.md). Use `tools/report_deformation.py` to combine
+[PHYSICS.md](PHYSICS.md). Use `tools/report_deformation.py` to combine
 multiple result arrays into a raw table and conservative 60 Hz screening summary.
 
 For separate variant reports, invoke the benchmark driver once per variant (the
@@ -363,10 +376,12 @@ These commands drive the same actions as the on-screen buttons:
 - `quit`: finish the headless scenario.
 
 Built-in test IDs are `sphere-drop`, `box-stack`, `cylinder-rolling`,
-`cube-benchmark`, `car`, and `deformation`. The first three definitions live in
-`scenarios/tests/`; the cube lattice, car, and three-variant deformation scene
-are generated programmatically in `src/test_defs.rs` to avoid repetitive JSON
-entries and to mirror the Rust regressions. Test definitions contain
+`soft-cylinder-rolling`, `soft-car`, `soft-dragster`, `soft-heavy`,
+`cube-benchmark`, `car`, and `deformation`. The sphere/box/cylinder and four
+soft-wheel definitions live in `scenarios/tests/`; the cube lattice, car, and
+three-variant deformation scene are generated programmatically in
+`src/test_defs.rs` to avoid repetitive JSON entries and to mirror the Rust
+regressions. Test definitions contain
 scene/setup commands and `step` commands. Screenshots and application navigation
 belong in the outer automation scenario, not in a test definition.
 
@@ -378,6 +393,10 @@ run. Snapshots also include `body_count` and the latest broad-phase candidate
 count. The car test runs the four-wheel rear-torque regression for 360 ticks,
 including revolute joints and reaction torques. The deformation test spawns the
 same coupe with all three variants, applies radial crush, and advances 45 ticks.
+The four soft-wheel entries run the rolling, rear-torque car, slippery dragster,
+and super-heavy regressions; `tests/headless_smoke.rs` runs all four through the
+menu API. Their scenarios and capture/benchmark drivers are documented in
+[SOFT_WHEELS.md](SOFT_WHEELS.md).
 
 In windowed mode, playback uses a fixed-timestep accumulator and follows the
 frame clock. In the manually pumped headless loop, each playback frame advances

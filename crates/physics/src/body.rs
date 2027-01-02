@@ -38,6 +38,11 @@ pub struct Body {
     pub angular_damping: f32,
     pub gravity_scale: f32,
     pub is_static: bool,
+    /// Whether this body participates in the ordinary rigid-body contact
+    /// solver. A soft wheel uses its carrier for inertia and joints but leaves
+    /// this disabled so the tire, rather than a second rigid proxy, owns the
+    /// ground contact.
+    pub collision_enabled: bool,
     pub(crate) inv_mass: f32,
     pub(crate) inv_inertia_local: Vec3,
     /// Torque queued by [`crate::World::apply_torque`] for the next fixed step.
@@ -79,6 +84,7 @@ impl Body {
             angular_damping: 0.0,
             gravity_scale: 1.0,
             is_static: false,
+            collision_enabled: true,
             inv_mass: mass.recip(),
             inv_inertia_local,
             torque_accumulator: Vec3::ZERO,
@@ -113,6 +119,7 @@ impl Body {
             angular_damping: 0.0,
             gravity_scale: 0.0,
             is_static: true,
+            collision_enabled: true,
             inv_mass: 0.0,
             inv_inertia_local: Vec3::ZERO,
             torque_accumulator: Vec3::ZERO,
@@ -208,6 +215,36 @@ impl Body {
         }
         let rotation = glam::Mat3::from_quat(self.rotation);
         rotation * Mat3::from_diagonal(self.inv_inertia_local) * rotation.transpose()
+    }
+
+    /// Apply a world-space impulse at a world-space point. This is shared by
+    /// rigid contacts and the attached soft-wheel contact solver.
+    pub(crate) fn apply_impulse_at(&mut self, impulse: Vec3, point: Vec3) {
+        if self.is_static || !impulse.is_finite() || !point.is_finite() {
+            return;
+        }
+        let old_linear = self.linear_velocity;
+        let old_angular = self.angular_velocity;
+        self.linear_velocity += impulse * self.inv_mass;
+        let torque = (point - self.position).cross(impulse);
+        self.angular_velocity += self.world_inverse_inertia() * torque;
+        if !self.linear_velocity.is_finite() || !self.angular_velocity.is_finite() {
+            // A malformed impulse must not poison an entire vehicle. Normal
+            // solver inputs are finite and bounded before reaching this guard.
+            self.linear_velocity = old_linear;
+            self.angular_velocity = old_angular;
+        }
+    }
+
+    /// Effective inverse mass for a point contact in `direction`.
+    pub(crate) fn effective_inverse_mass_at(&self, point: Vec3, direction: Vec3) -> f32 {
+        if self.is_static {
+            return 0.0;
+        }
+        let r = point - self.position;
+        let torque = r.cross(direction);
+        let angular = direction.dot((self.world_inverse_inertia() * torque).cross(r));
+        (self.inv_mass + angular).max(0.0)
     }
 }
 

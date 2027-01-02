@@ -282,6 +282,7 @@ impl World {
         }
         let substeps = self.choose_substeps(dt);
         let substep_dt = dt / substeps as f32;
+        self.soft_body_contacts = 0;
         for _ in 0..substeps {
             self.substep(substep_dt);
         }
@@ -292,16 +293,83 @@ impl World {
         self.tick = self.tick.saturating_add(1);
     }
 
+    /// Advance attached tires inside the rigid substep loop. The carrier is
+    /// temporarily removed from the rigid array so the wheel solver can mutate
+    /// it while reading the other bodies as contact obstacles. Reactions are
+    /// applied after the carrier is restored.
+    fn step_attached_wheels(&mut self, dt: f32) {
+        let bodies = &mut self.bodies;
+        let soft_bodies = &mut self.soft_bodies;
+        let joints = &self.joints;
+        let mut contacts = 0_usize;
+        for soft in soft_bodies.iter_mut().flatten() {
+            let Some(body_id) = soft.wheel_attachment().map(|wheel| wheel.body_id) else {
+                continue;
+            };
+            let core_index = body_id.0 as usize;
+            let Some(Some(mut carrier)) = bodies.get_mut(core_index).map(Option::take) else {
+                continue;
+            };
+            // The tire owns contact for an attached carrier. Enforce this here
+            // as well as in the harness so direct Rust callers cannot get a
+            // second rigid proxy contact by forgetting the flag.
+            carrier.collision_enabled = false;
+            let excluded = joints
+                .iter()
+                .flatten()
+                .filter(|joint| joint.body_a == body_id || joint.body_b == body_id)
+                .map(|joint| {
+                    if joint.body_a == body_id {
+                        joint.body_b
+                    } else {
+                        joint.body_a
+                    }
+                })
+                .collect::<BTreeSet<_>>();
+            let result = {
+                let obstacles = bodies
+                    .iter()
+                    .flatten()
+                    .filter(|body| {
+                        body.id != body_id && body.collision_enabled && !excluded.contains(&body.id)
+                    })
+                    .collect::<Vec<_>>();
+                soft.step_attached_wheel(dt, &mut carrier, &obstacles)
+            };
+            bodies[core_index] = Some(carrier);
+            contacts = contacts.saturating_add(result.stats.contacts);
+            for reaction in result.reactions {
+                if let Some(body) = bodies
+                    .get_mut(reaction.body_id.0 as usize)
+                    .and_then(Option::as_mut)
+                {
+                    body.apply_impulse_at(-reaction.impulse, reaction.point);
+                }
+            }
+        }
+        self.soft_body_contacts = self.soft_body_contacts.saturating_add(contacts);
+    }
+
     fn step_soft_bodies(&mut self, dt: f32) {
         let gravity = self.gravity;
-        let rigid: Vec<&Body> = self.bodies.iter().flatten().collect();
+        let rigid: Vec<&Body> = self
+            .bodies
+            .iter()
+            .flatten()
+            .filter(|body| body.collision_enabled)
+            .collect();
         let mut contacts = 0_usize;
         for body in self.soft_bodies.iter_mut().flatten() {
+            if body.is_wheel_attached() {
+                continue;
+            }
             let stats = body.step(dt, gravity, &rigid);
             contacts = contacts.saturating_add(stats.contacts);
         }
         for body in self.soft_bodies.iter_mut().flatten() {
-            body.begin_soft_collision();
+            if !body.is_wheel_attached() {
+                body.begin_soft_collision();
+            }
         }
 
         // Soft/soft contacts are resolved after the independent solver passes
@@ -310,7 +378,15 @@ impl World {
         // unsafe code or a central particle arena.
         for i in 0..self.soft_bodies.len() {
             for j in i + 1..self.soft_bodies.len() {
-                if self.soft_bodies[i].is_none() || self.soft_bodies[j].is_none() {
+                if self.soft_bodies[i].is_none()
+                    || self.soft_bodies[j].is_none()
+                    || self.soft_bodies[i]
+                        .as_ref()
+                        .is_some_and(SoftBody::is_wheel_attached)
+                    || self.soft_bodies[j]
+                        .as_ref()
+                        .is_some_and(SoftBody::is_wheel_attached)
+                {
                     continue;
                 }
                 let (left, right) = self.soft_bodies.split_at_mut(j);
@@ -321,11 +397,14 @@ impl World {
             }
         }
         for body in self.soft_bodies.iter_mut().flatten() {
+            if body.is_wheel_attached() {
+                continue;
+            }
             body.end_soft_collision();
             let stats = body.resolve_rigid_contacts(&rigid);
             contacts = contacts.saturating_add(stats.contacts);
         }
-        self.soft_body_contacts = contacts;
+        self.soft_body_contacts = self.soft_body_contacts.saturating_add(contacts);
     }
 
     fn choose_substeps(&self, dt: f32) -> u32 {
@@ -377,6 +456,7 @@ impl World {
             integrate_rotation(body, dt);
         }
 
+        self.step_attached_wheels(dt);
         let mut contacts = self.detect_contacts();
         self.initialize_contacts(&mut contacts);
         for _ in 0..self.solver_iterations {
@@ -404,6 +484,9 @@ impl World {
             let (Some(a), Some(b)) = (self.bodies[i].as_ref(), self.bodies[j].as_ref()) else {
                 continue;
             };
+            if !a.collision_enabled || !b.collision_enabled {
+                continue;
+            }
             result.extend(collision::detect(a, b));
         }
         result

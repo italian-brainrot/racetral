@@ -14,7 +14,7 @@ mod world;
 pub use body::{Body, BodyId};
 pub use deformation::{
     DeformationSettings, DeformationVariant, MeshData, SoftBody, SoftBodyId, SoftBodyStats,
-    VertexBinding,
+    SoftWheelAttachment, SoftWheelSettings, VertexBinding,
 };
 pub use joint::RevoluteJointId;
 pub use shape::Shape;

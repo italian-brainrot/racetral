@@ -22,6 +22,7 @@ fn spawn(
     HarnessCommand::Spawn(SpawnCommand {
         id: id.into(),
         shape,
+        visual_shape: None,
         body,
         color,
     })

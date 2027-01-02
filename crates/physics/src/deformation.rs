@@ -49,12 +49,15 @@
 //! an uncontacted subset of the render mesh. The LOD is an approximation and
 //! can remove small details; point contacts can still miss triangle interiors.
 //!
-//! The core does not implement self-collision, continuous collision for every
-//! curved shape, or two-way soft/rigid response. Rigid bodies are immutable
-//! inputs to [`SoftBody::step`], so dynamic bodies act as moving/kinematic
-//! obstacles; their velocities participate in contact friction. Box and sphere
-//! sweeps are included to reduce tunnelling, while capsule and cylinder
-//! contacts are discrete approximations. Pinned (`is_static`) soft bodies have
+//! The core does not implement self-collision or continuous collision for
+//! every curved shape. Rigid bodies are immutable inputs to
+//! [`SoftBody::step`], so ordinary soft-body contacts treat dynamic bodies as
+//! moving/kinematic obstacles; their velocities participate in contact
+//! friction. Attached soft wheels are the deliberate exception:
+//! [`crate::World`] steps their mutable carrier and applies equal-and-opposite
+//! impulses to dynamic contact obstacles. Box and sphere sweeps are included to
+//! reduce tunnelling, while capsule and cylinder contacts are discrete
+//! approximations. Pinned (`is_static`) soft bodies have
 //! zero inverse mass and are not moved by solvers/contacts, but explicit
 //! authoring commands can still deform them for deterministic scenes.
 
@@ -65,7 +68,9 @@ use std::{
 
 use glam::{Mat3, Quat, Vec3};
 
-use crate::{Body, Shape};
+use crate::{Body, BodyId, Shape};
+
+mod wheel;
 
 const EPSILON: f32 = 1.0e-6;
 const MAX_BINDING_PARTICLES: usize = 4;
@@ -199,6 +204,105 @@ impl Default for DeformationSettings {
     }
 }
 
+/// Coarse radial layout and contact controls for a soft wheel attached to a
+/// rigid carrier body. The carrier owns the wheel's mass and inertia; these
+/// particles describe deformation only and must not be counted as a second
+/// rigid body.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SoftWheelSettings {
+    /// Number of tread samples around the circumference.
+    pub radial_segments: usize,
+    /// Number of axial rows. Three rows give a coarse wide-wheel deformation
+    /// while keeping contact and elastic work small.
+    pub width_rows: usize,
+    /// Contact skin in mesh units.
+    pub contact_skin: f32,
+    /// Maximum radial/axial particle displacement as a fraction of radius.
+    /// Zero keeps the tread at its rest shape.
+    pub max_deflection_ratio: f32,
+    /// Rest-shape recovery rate in inverse seconds.
+    pub recovery_rate: f32,
+    /// Normal spring stiffness per contacted tread sample, in N/m. Several
+    /// samples form a patch; their forces add together.
+    pub contact_stiffness: f32,
+    /// Normal damper ratio relative to critical damping for the patch's
+    /// effective mass. Values near one suppress impact bounce.
+    pub contact_damping_ratio: f32,
+    /// Additional inverse-mass compliance at a tire contact, relative to the
+    /// carrier inverse mass. Larger values make friction response softer.
+    pub contact_compliance: f32,
+    /// Fraction of a positional contact correction applied per pass.
+    pub positional_correction: f32,
+}
+
+impl Default for SoftWheelSettings {
+    fn default() -> Self {
+        Self {
+            radial_segments: 32,
+            width_rows: 3,
+            contact_skin: 0.002,
+            max_deflection_ratio: 0.35,
+            recovery_rate: 8.0,
+            contact_stiffness: 500.0,
+            contact_damping_ratio: 1.0,
+            contact_compliance: 0.25,
+            positional_correction: 0.45,
+        }
+    }
+}
+
+impl SoftWheelSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(8..=128).contains(&self.radial_segments) {
+            return Err("soft wheel radial_segments must be in 8..=128".into());
+        }
+        if !(1..=9).contains(&self.width_rows) {
+            return Err("soft wheel width_rows must be in 1..=9".into());
+        }
+        if !self.contact_skin.is_finite() || self.contact_skin < 0.0 {
+            return Err("soft wheel contact_skin must be finite and non-negative".into());
+        }
+        if !self.max_deflection_ratio.is_finite()
+            || !(0.0..=0.95).contains(&self.max_deflection_ratio)
+        {
+            return Err("soft wheel max_deflection_ratio must be in 0..=0.95".into());
+        }
+        if !self.recovery_rate.is_finite() || self.recovery_rate < 0.0 {
+            return Err("soft wheel recovery_rate must be finite and non-negative".into());
+        }
+        if !self.contact_stiffness.is_finite() || self.contact_stiffness < 0.0 {
+            return Err("soft wheel contact_stiffness must be finite and non-negative".into());
+        }
+        if !self.contact_damping_ratio.is_finite() || self.contact_damping_ratio < 0.0 {
+            return Err("soft wheel contact_damping_ratio must be finite and non-negative".into());
+        }
+        if !self.contact_compliance.is_finite() || self.contact_compliance < 0.0 {
+            return Err("soft wheel contact_compliance must be finite and non-negative".into());
+        }
+        if !self.positional_correction.is_finite()
+            || !(0.0..=1.0).contains(&self.positional_correction)
+        {
+            return Err("soft wheel positional_correction must be in 0..=1".into());
+        }
+        Ok(())
+    }
+}
+
+/// Fixed association between a deformable tire mesh and its driven rigid
+/// carrier. The carrier's ordinary rigid contacts are disabled when attached;
+/// the tire particles provide the contact surface instead.
+#[derive(Clone, Debug)]
+pub struct SoftWheelAttachment {
+    pub body_id: BodyId,
+    pub radius: f32,
+    pub half_width: f32,
+    pub rim_radius: f32,
+    pub settings: SoftWheelSettings,
+    last_position: Vec3,
+    last_rotation: Quat,
+}
+
 impl DeformationSettings {
     pub fn validate(&self) -> Result<(), String> {
         if !self.target_spacing.is_finite() || self.target_spacing <= 0.0 {
@@ -328,6 +432,9 @@ pub struct SoftBody {
     pub name: String,
     pub variant: DeformationVariant,
     pub settings: DeformationSettings,
+    /// Optional driven-wheel attachment. Ordinary soft-body stepping is
+    /// skipped for these bodies; World runs their coupled solver instead.
+    wheel: Option<SoftWheelAttachment>,
     /// Gravity multiplier for this deformable body. Zero is useful for
     /// comparison scenes while still allowing solver and contact response.
     pub gravity_scale: f32,
@@ -689,6 +796,7 @@ impl SoftBody {
             name: name.into(),
             variant: DeformationVariant::VbdMesh,
             settings,
+            wheel: None,
             gravity_scale: 1.0,
             is_static: false,
             bindings,
@@ -785,6 +893,10 @@ impl SoftBody {
         result.last_binding_gradient =
             relative_matrix * self.last_binding_gradient * relative_matrix.transpose();
         result.deformation_dirty = false;
+        if let Some(wheel) = &mut result.wheel {
+            wheel.last_position = position;
+            wheel.last_rotation = rotation;
+        }
         result.reset();
         result
     }

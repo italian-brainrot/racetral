@@ -82,9 +82,11 @@ winit event loop or create an OS window. Each pumped frame runs:
    observer polling.
 
 `World::step` advances the rigid-body substeps and then the soft-body solver and
-contact passes. Soft-body contacts treat rigid bodies as kinematic obstacles;
-they do not apply a two-way response to those rigid bodies. See
-[docs/PHYSICS.md](docs/PHYSICS.md) for the solver and collision boundaries.
+contact passes. Ordinary soft-body contacts treat rigid bodies as kinematic
+obstacles and do not apply a two-way response. Attached soft wheels instead run
+inside the rigid substep loop with a mutable carrier and two-way dynamic-obstacle
+reactions. See [PHYSICS.md](PHYSICS.md) for the solver and collision
+boundaries and [SOFT_WHEELS.md](SOFT_WHEELS.md) for the wheel adapter.
 
 A screenshot command pauses command processing and playback until its observer
 has saved the image. `wait_for_test` uses the physics tick rather than wall

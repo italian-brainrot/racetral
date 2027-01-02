@@ -17,8 +17,9 @@ use serde_json::json;
 use crate::{
     action::AppAction,
     harness::{
-        Harness, HarnessCommand, Scenario, SpawnCommand, apply_step_torques, emit, run_harness,
-        snapshot_json_impl, spawn_model_command_with_names,
+        Harness, HarnessCommand, Scenario, SpawnCommand, apply_step_torques,
+        attach_soft_wheel_command, emit, run_harness, snapshot_json_impl,
+        spawn_model_command_with_names,
     },
     model_rendering::SpawnModelVisual,
     physics::{ModelAssets, ModelInstances, PhysicsWorld},
@@ -119,6 +120,30 @@ impl PhysicsTestRegistry {
                 "Cylinder rolling",
                 "Compare high- and low-friction spinning cylinders.",
                 include_str!("../scenarios/tests/cylinder_rolling.json"),
+            ),
+            (
+                "soft-cylinder-rolling",
+                "Soft cylinder rolling",
+                "A deformable tire carrier drops onto a floor and rolls.",
+                include_str!("../scenarios/tests/soft_wheel_rolling.json"),
+            ),
+            (
+                "soft-car",
+                "Soft car rear-wheel drive",
+                "Four deformable tires support rear-torque and chassis joints.",
+                include_str!("../scenarios/tests/soft_car.json"),
+            ),
+            (
+                "soft-dragster",
+                "Soft dragster wheelspin",
+                "A soft tire survives huge torque on a slippery surface.",
+                include_str!("../scenarios/tests/soft_dragster.json"),
+            ),
+            (
+                "soft-heavy",
+                "Soft super-heavy vehicle",
+                "Half-compressed soft tires still drive a very heavy chassis.",
+                include_str!("../scenarios/tests/soft_heavy.json"),
             ),
         ];
         let mut tests = Vec::with_capacity(definitions.len());
@@ -525,6 +550,18 @@ fn advance_test(
                     )?;
                     player.commands.pop_front();
                 }
+                HarnessCommand::AttachSoftWheel(spec) => {
+                    let (soft_id, particles) =
+                        attach_soft_wheel_command(&spec, &player.names, &mut physics)?;
+                    player.commands.pop_front();
+                    emit(json!({
+                        "type": "soft_wheel_attached",
+                        "id": spec.id,
+                        "body": spec.body,
+                        "soft_body_id": soft_id.get(),
+                        "particles": particles,
+                    }));
+                }
                 HarnessCommand::Crush(spec) => {
                     let body = physics
                         .soft_body_named_mut(&spec.id)
@@ -574,6 +611,34 @@ fn advance_test(
                         pose: CameraPose { position, target },
                     });
                     player.commands.pop_front();
+                }
+                HarnessCommand::FollowCamera(spec) => {
+                    let body_id = player
+                        .names
+                        .get(&spec.body)
+                        .copied()
+                        .ok_or_else(|| format!("unknown camera body '{}'", spec.body))?;
+                    let body = physics
+                        .get(body_id)
+                        .ok_or_else(|| format!("unknown camera body '{}'", spec.body))?;
+                    let position = body.position + Vec3::from(spec.offset);
+                    let target = body.position + Vec3::from(spec.target_offset);
+                    if !position.is_finite() || !target.is_finite() {
+                        return Err("follow camera position and target must be finite".into());
+                    }
+                    camera_events.write(CameraTransform {
+                        pose: CameraPose {
+                            position: position.to_array(),
+                            target: target.to_array(),
+                        },
+                    });
+                    player.commands.pop_front();
+                    emit(json!({
+                        "type": "camera_followed",
+                        "body": spec.body,
+                        "position": position.to_array(),
+                        "target": target.to_array(),
+                    }));
                 }
                 HarnessCommand::Snapshot {
                     path,
@@ -727,14 +792,14 @@ fn spawn_test_body(
         return Err(format!("duplicate body id '{}'", spec.id));
     }
     let body = spec.build_body()?;
-    let shape = spec.shape.to_shape()?;
+    let render_shape = spec.render_shape()?;
     let color = spec.color;
     let name = spec.id.clone();
     let body_id = physics.spawn(body)?;
     player.names.insert(name.clone(), body_id);
     spawn_events.write(SpawnVisual {
         body_id,
-        shape,
+        shape: render_shape,
         color,
     });
     if !player.current.as_ref().is_some_and(|test| test.benchmark) {

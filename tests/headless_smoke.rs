@@ -306,6 +306,34 @@ fn car_physics_test_drives_with_attached_wheels() {
 }
 
 #[test]
+fn soft_wheel_menu_tests_run_to_completion() {
+    for (id, ticks, wheel_count) in [
+        ("soft-cylinder-rolling", 240, 1),
+        ("soft-car", 360, 4),
+        ("soft-dragster", 240, 1),
+        ("soft-heavy", 360, 4),
+    ] {
+        let scenario = format!(r#"{{"commands":[{{"type":"run_test","id":"{id}"}}]}}"#);
+        let (_directory, output) = run_scenario(&scenario, false);
+        assert!(
+            output.status.success(),
+            "{id} stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("\"type\":\"test_completed\""), "{id}");
+        assert!(stdout.contains(&format!("\"tick\":{ticks}")), "{id}");
+        assert!(
+            stdout.contains(&format!("\"soft_wheel_count\":{wheel_count}")),
+            "{id}"
+        );
+        assert!(stdout.contains("\"particle_finite\":true"), "{id}");
+        assert!(stdout.contains("\"type\":\"complete\""), "{id}");
+    }
+}
+
+#[test]
 fn cube_benchmark_menu_test_reports_its_results() {
     let (_directory, output) = run_scenario(
         r#"{"commands":[{"type":"run_test","id":"cube-benchmark"}]}"#,

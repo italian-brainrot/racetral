@@ -64,7 +64,7 @@ a triangle BVH, and normalized vertex bindings. The full imported render mesh
 is retained for presentation, while a deterministic collision LOD is used for
 contact processing. Thus Blender remeshing is not required just to obtain a
 deformable body, although authors can still adjust the source assets. See
-[docs/PHYSICS.md](docs/PHYSICS.md) for solver variants and contact limitations.
+[PHYSICS.md](PHYSICS.md) for solver variants and contact limitations.
 
 A minimal model spawn looks like this:
 
@@ -107,11 +107,12 @@ it. This is used by `scenarios/deformation/model_flattening.json`.
 The harness also provides `benchmark_deformation` for repeatable multi-instance
 physics benchmarks. The Python driver in `tools/benchmark_deformation.py` runs
 those scenarios through the real headless loop; see the benchmark commands and
-measured results section in [docs/PHYSICS.md](docs/PHYSICS.md).
+measured results section in [PHYSICS.md](PHYSICS.md).
 
-There is still no gameplay or complete vehicle controller. In particular,
-soft-body deformation does not yet provide two-way soft/rigid response or
-intra-body self-collision.
+There is still no gameplay or complete vehicle controller. Ordinary soft-body
+deformation does not provide two-way soft/rigid response or intra-body
+self-collision; the dedicated attached-wheel adapter is the documented
+two-way-carrier exception. See [SOFT_WHEELS.md](SOFT_WHEELS.md).
 
 ## Rebuilding and validation
 

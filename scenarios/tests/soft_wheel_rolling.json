@@ -1,0 +1,66 @@
+{
+  "name": "soft-wheel-rolling",
+  "tick_rate": 120,
+  "gravity": [0, -9.81, 0],
+  "camera": { "position": [5, 4, 9], "target": [2, 0.5, 0] },
+  "commands": [
+    {
+      "type": "spawn",
+      "id": "floor",
+      "shape": { "type": "box", "half_extents": [30, 0.5, 30] },
+      "body": { "static": true, "position": [0, -0.5, 0], "friction": 1.0 },
+      "color": [0.22, 0.25, 0.3, 1]
+    },
+    {
+      "type": "spawn",
+      "id": "wheel-core",
+      "shape": { "type": "cylinder", "radius": 0.5, "half_height": 0.25 },
+      "visual_shape": { "type": "cylinder", "radius": 0.23, "half_height": 0.24 },
+      "body": {
+        "mass": 20.0,
+        "position": [0, 1.5, 0],
+        "rotation": [0.70710678, 0, 0, 0.70710678],
+        "angular_velocity": [0, 0, -12],
+        "friction": 1.0
+      },
+      "color": [0.65, 0.68, 0.72, 1]
+    },
+    {
+      "type": "spawn_model",
+      "id": "wheel-tire",
+      "model": "soft_wheel",
+      "variant": "particle_xpbd",
+      "body": {
+        "mass": 20.0,
+        "position": [0, 1.5, 0],
+        "rotation": [0.70710678, 0, 0, 0.70710678]
+      },
+      "settings": {
+        "target_spacing": 0.5,
+        "max_particles": 256,
+        "iterations": 3,
+        "substeps": 1,
+        "stiffness": 0.5,
+        "damping": 0.1,
+        "collision_enabled": true,
+        "collision_vertex_limit": 4096
+      }
+    },
+    {
+      "type": "attach_soft_wheel",
+      "id": "wheel-tire",
+      "body": "wheel-core",
+      "settings": {
+        "radial_segments": 32,
+        "width_rows": 3,
+        "contact_skin": 0.002,
+        "max_deflection_ratio": 0.65,
+        "recovery_rate": 8.0,
+        "contact_compliance": 0.25,
+        "positional_correction": 0.45
+      }
+    },
+    { "type": "step", "ticks": 240 },
+    { "type": "snapshot", "path": "final.json", "include_particles": true }
+  ]
+}

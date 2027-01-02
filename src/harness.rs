@@ -17,7 +17,7 @@ use bevy::{
 };
 use racetral_physics::{
     Body, BodyId, DeformationSettings, DeformationVariant, MeshData, Quat, RevoluteJointId, Shape,
-    SoftBody, Vec3, World,
+    SoftBody, SoftBodyId, SoftWheelSettings, Vec3, World,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -85,6 +85,7 @@ impl Scenario {
 pub enum HarnessCommand {
     Spawn(SpawnCommand),
     SpawnModel(SpawnModelCommand),
+    AttachSoftWheel(AttachSoftWheelCommand),
     Crush(CrushCommand),
     ScaleDeformation(ScaleDeformationCommand),
     ResetDeformation {
@@ -98,6 +99,7 @@ pub enum HarnessCommand {
         damping: f32,
     },
     BenchmarkDeformation(DeformationBenchmarkCommand),
+    BenchmarkSoftWheel(SoftWheelBenchmarkCommand),
     AddRevoluteJoint(RevoluteJointSpec),
     Step {
         #[serde(default = "default_step_ticks")]
@@ -120,6 +122,9 @@ pub enum HarnessCommand {
         position: [f32; 3],
         target: [f32; 3],
     },
+    /// Place a side/follow camera relative to the current body transform.
+    /// This is a presentation command only; it does not affect physics.
+    FollowCamera(FollowCameraCommand),
     Clear,
     /// Navigate to the main menu. This is an application command, not a
     /// physics command, and is useful in headless menu scenarios.
@@ -163,6 +168,15 @@ pub struct TorqueSpec {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct FollowCameraCommand {
+    pub body: String,
+    /// Camera position relative to the body origin.
+    pub offset: [f32; 3],
+    /// Look-at target relative to the body origin.
+    pub target_offset: [f32; 3],
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct RevoluteJointSpec {
     pub body_a: String,
     pub body_b: String,
@@ -202,6 +216,29 @@ fn resolve_body_id(names: &HashMap<String, BodyId>, name: &str) -> Result<BodyId
         .ok_or_else(|| format!("unknown body id '{name}'"))
 }
 
+pub(crate) fn attach_soft_wheel_command(
+    spec: &AttachSoftWheelCommand,
+    names: &HashMap<String, BodyId>,
+    physics: &mut World,
+) -> Result<(SoftBodyId, usize), String> {
+    let body_id = resolve_body_id(names, &spec.body)?;
+    let carrier = physics
+        .get(body_id)
+        .cloned()
+        .ok_or_else(|| format!("unknown wheel carrier '{}'", spec.body))?;
+    let soft = physics
+        .soft_body_named_mut(&spec.id)
+        .ok_or_else(|| format!("unknown deformable tire '{}'", spec.id))?;
+    soft.attach_wheel(&carrier, spec.settings)?;
+    let particles = soft.particle_count();
+    let soft_id = soft.id;
+    physics
+        .get_mut(body_id)
+        .ok_or_else(|| format!("wheel carrier '{}' disappeared", spec.body))?
+        .collision_enabled = false;
+    Ok((soft_id, particles))
+}
+
 pub(crate) fn apply_step_torques(
     torques: &[TorqueSpec],
     names: &HashMap<String, BodyId>,
@@ -218,10 +255,21 @@ pub(crate) fn apply_step_torques(
 pub struct SpawnCommand {
     pub id: String,
     pub shape: ShapeSpec,
+    /// Optional presentation shape. Physics uses `shape`; this is useful for
+    /// a soft wheel whose rigid carrier has an outer inertia shape but whose
+    /// visible rim is smaller than the deformable tire.
+    #[serde(default)]
+    pub visual_shape: Option<ShapeSpec>,
     #[serde(default)]
     pub body: BodySpec,
     #[serde(default = "default_color")]
     pub color: [f32; 4],
+}
+
+impl SpawnCommand {
+    pub(crate) fn render_shape(&self) -> Result<Shape, String> {
+        self.visual_shape.as_ref().unwrap_or(&self.shape).to_shape()
+    }
 }
 
 fn default_color() -> [f32; 4] {
@@ -243,6 +291,19 @@ pub struct SpawnModelCommand {
     pub settings: DeformationSettings,
     #[serde(default)]
     pub parts: Option<Vec<String>>,
+}
+
+/// Connect an already spawned deformable tire model to a rigid cylinder
+/// carrier. The carrier remains available to torque and revolute-joint
+/// commands under `body`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct AttachSoftWheelCommand {
+    /// Existing spawn_model ID for the tire.
+    pub id: String,
+    /// Existing rigid spawn ID for the wheel carrier.
+    pub body: String,
+    #[serde(default)]
+    pub settings: SoftWheelSettings,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -290,6 +351,46 @@ fn default_benchmark_spacing() -> f32 {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct SoftWheelBenchmarkCommand {
+    pub count: usize,
+    pub ticks: u32,
+    #[serde(default)]
+    pub variant: DeformationVariant,
+    #[serde(default)]
+    pub settings: DeformationSettings,
+    #[serde(default)]
+    pub wheel_settings: SoftWheelSettings,
+    #[serde(default = "default_benchmark_columns")]
+    pub columns: usize,
+    #[serde(default = "default_soft_wheel_benchmark_spacing")]
+    pub spacing: f32,
+    #[serde(default = "default_soft_wheel_radius")]
+    pub radius: f32,
+    #[serde(default = "default_soft_wheel_half_width")]
+    pub half_width: f32,
+    #[serde(default = "default_soft_wheel_mass")]
+    pub mass: f32,
+    #[serde(default = "default_soft_wheel_friction")]
+    pub friction: f32,
+}
+
+fn default_soft_wheel_benchmark_spacing() -> f32 {
+    3.0
+}
+fn default_soft_wheel_radius() -> f32 {
+    0.5
+}
+fn default_soft_wheel_half_width() -> f32 {
+    0.25
+}
+fn default_soft_wheel_mass() -> f32 {
+    20.0
+}
+fn default_soft_wheel_friction() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ShapeSpec {
     Box { half_extents: [f32; 3] },
@@ -331,6 +432,12 @@ pub struct BodySpec {
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub gravity_scale: f32,
+    #[serde(default = "default_collision_enabled")]
+    pub collision_enabled: bool,
+}
+
+fn default_collision_enabled() -> bool {
+    true
 }
 
 impl Default for BodySpec {
@@ -347,6 +454,7 @@ impl Default for BodySpec {
             linear_damping: 0.0,
             angular_damping: 0.0,
             gravity_scale: 1.0,
+            collision_enabled: true,
         }
     }
 }
@@ -374,6 +482,7 @@ impl SpawnCommand {
         body.linear_damping = spec.linear_damping;
         body.angular_damping = spec.angular_damping;
         body.gravity_scale = spec.gravity_scale;
+        body.collision_enabled = spec.collision_enabled;
         body.validate_properties()?;
         if self
             .color
@@ -533,6 +642,7 @@ pub(crate) fn snapshot_json_impl(world: &World, include_particles: bool) -> Valu
                 "angular_velocity": vec_array(body.angular_velocity),
                 "friction": body.friction,
                 "restitution": body.restitution,
+                "collision_enabled": body.collision_enabled,
             })
         })
         .collect::<Vec<_>>();
@@ -607,6 +717,13 @@ pub(crate) fn snapshot_json_impl(world: &World, include_particles: bool) -> Valu
                 "soft_body_id": body.id.get(),
                 "variant": body.variant,
                 "settings": body.settings,
+                "wheel": body.wheel_attachment().map(|wheel| json!({
+                    "body_id": wheel.body_id.get(),
+                    "radius": wheel.radius,
+                    "half_width": wheel.half_width,
+                    "rim_radius": wheel.rim_radius,
+                    "settings": wheel.settings,
+                })),
                 "gravity_scale": body.gravity_scale,
                 "static": body.is_static,
                 "particle_count": body.particle_count(),
@@ -654,6 +771,7 @@ pub(crate) fn snapshot_json_impl(world: &World, include_particles: bool) -> Valu
         "body_count": world.physical_len(),
         "rigid_body_count": world.rigid_len(),
         "soft_body_count": world.soft_len(),
+        "soft_wheel_count": world.soft_bodies().filter(|body| body.is_wheel_attached()).count(),
         "broad_phase_candidate_pairs": world.broad_phase_candidate_pairs,
         "soft_body_contacts": world.soft_body_contacts,
         "gravity": vec_array(world.gravity),
@@ -754,14 +872,14 @@ pub(crate) fn run_harness(
                     return Err(format!("duplicate body id '{}'", spec.id));
                 }
                 let body = spec.build_body()?;
-                let shape = spec.shape.to_shape()?;
+                let render_shape = spec.render_shape()?;
                 let color = spec.color;
                 let name = spec.id.clone();
                 let body_id = physics.spawn(body)?;
                 harness.names.insert(name.clone(), body_id);
                 spawn_events.write(SpawnVisual {
                     body_id,
-                    shape,
+                    shape: render_shape,
                     color,
                 });
                 emit(json!({
@@ -779,6 +897,17 @@ pub(crate) fn run_harness(
                     &mut model_instances,
                     &mut model_spawn_events,
                 )?;
+            }
+            HarnessCommand::AttachSoftWheel(spec) => {
+                let (soft_id, particles) =
+                    attach_soft_wheel_command(&spec, &harness.names, &mut physics)?;
+                emit(json!({
+                    "type": "soft_wheel_attached",
+                    "id": spec.id,
+                    "body": spec.body,
+                    "soft_body_id": soft_id.get(),
+                    "particles": particles,
+                }));
             }
             HarnessCommand::Crush(spec) => {
                 let body = physics
@@ -830,6 +959,16 @@ pub(crate) fn run_harness(
             }
             HarnessCommand::BenchmarkDeformation(spec) => {
                 benchmark_deformation_command(
+                    &spec,
+                    &mut harness,
+                    &mut physics,
+                    &mut model_assets,
+                    &mut model_instances,
+                    &mut model_spawn_events,
+                )?;
+            }
+            HarnessCommand::BenchmarkSoftWheel(spec) => {
+                benchmark_soft_wheel_command(
                     &spec,
                     &mut harness,
                     &mut physics,
@@ -931,6 +1070,28 @@ pub(crate) fn run_harness(
                     "type": "camera_set",
                     "position": position,
                     "target": target,
+                }));
+            }
+            HarnessCommand::FollowCamera(spec) => {
+                let body_id = resolve_body_id(&harness.names, &spec.body)?;
+                let body = physics
+                    .get(body_id)
+                    .ok_or_else(|| format!("unknown camera body '{}'", spec.body))?;
+                let position = body.position + Vec3::from(spec.offset);
+                let target = body.position + Vec3::from(spec.target_offset);
+                if !position.is_finite() || !target.is_finite() {
+                    return Err("follow camera position and target must be finite".into());
+                }
+                let pose = CameraPose {
+                    position: position.to_array(),
+                    target: target.to_array(),
+                };
+                camera_events.write(CameraTransform { pose });
+                emit(json!({
+                    "type": "camera_followed",
+                    "body": spec.body,
+                    "position": position.to_array(),
+                    "target": target.to_array(),
                 }));
             }
             HarnessCommand::Clear => {
@@ -1100,6 +1261,156 @@ fn benchmark_deformation_command(
     }));
     if !finite {
         return Err("deformation benchmark produced a non-finite state".into());
+    }
+    Ok(())
+}
+
+fn benchmark_soft_wheel_command(
+    spec: &SoftWheelBenchmarkCommand,
+    harness: &mut Harness,
+    physics: &mut PhysicsWorld,
+    model_assets: &mut ModelAssets,
+    model_instances: &mut ModelInstances,
+    events: &mut MessageWriter<SpawnModelVisual>,
+) -> Result<(), String> {
+    if spec.count == 0 || spec.count > 256 {
+        return Err("soft wheel benchmark count must be in 1..=256".into());
+    }
+    if spec.ticks == 0
+        || !spec.spacing.is_finite()
+        || spec.spacing <= 0.0
+        || !spec.radius.is_finite()
+        || spec.radius <= 0.0
+        || !spec.half_width.is_finite()
+        || spec.half_width <= 0.0
+        || !spec.mass.is_finite()
+        || spec.mass <= 0.0
+        || !spec.friction.is_finite()
+        || spec.friction < 0.0
+    {
+        return Err("soft wheel benchmark has invalid timing, geometry, mass, or friction".into());
+    }
+    spec.settings.validate()?;
+    spec.wheel_settings.validate()?;
+    if physics.physical_len() != 0 || !harness.names.is_empty() || !harness.model_names.is_empty() {
+        return Err("soft wheel benchmark requires a cleared world".into());
+    }
+    let columns = spec.columns.max(1);
+    let rows = spec.count.div_ceil(columns);
+    let rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let floor = Body::static_body(
+        "benchmark-floor",
+        Shape::Box {
+            half_extents: Vec3::new(1000.0, 0.5, 1000.0),
+        },
+        Vec3::new(0.0, -0.5, 0.0),
+        Quat::IDENTITY,
+    )?;
+    let floor_id = physics.spawn(floor)?;
+    harness.names.insert("benchmark-floor".into(), floor_id);
+
+    let spawn_start = Instant::now();
+    for index in 0..spec.count {
+        let column = index % columns;
+        let row = index / columns;
+        let x = (column as f32 - (columns - 1) as f32 * 0.5) * spec.spacing;
+        let z = (row as f32 - (rows - 1) as f32 * 0.5) * spec.spacing;
+        let position = Vec3::new(x, spec.radius + 0.01, z);
+        let core_name = format!("benchmark-core-{index}");
+        let mut core = Body::new(
+            &core_name,
+            Shape::Cylinder {
+                radius: spec.radius,
+                half_height: spec.half_width,
+            },
+            position,
+            rotation,
+            spec.mass,
+        )?;
+        core.friction = spec.friction;
+        core.collision_enabled = false;
+        let core_id = physics.spawn(core)?;
+        harness.names.insert(core_name, core_id);
+        let tire_name = format!("benchmark-tire-{index}");
+        let spawn = SpawnModelCommand {
+            id: tire_name.clone(),
+            model: "soft_wheel".into(),
+            body: BodySpec {
+                mass: spec.mass,
+                position: position.to_array(),
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                ..BodySpec::default()
+            },
+            variant: spec.variant,
+            settings: spec.settings,
+            parts: None,
+        };
+        spawn_model_command_with_names(
+            &spawn,
+            &mut harness.model_names,
+            &harness.names,
+            physics,
+            model_assets,
+            model_instances,
+            events,
+        )?;
+        let attach = AttachSoftWheelCommand {
+            id: tire_name,
+            body: format!("benchmark-core-{index}"),
+            settings: spec.wheel_settings,
+        };
+        attach_soft_wheel_command(&attach, &harness.names, physics)?;
+    }
+    let spawn_elapsed = spawn_start.elapsed();
+    let mut maximum_step = Duration::ZERO;
+    let mut step_times = Vec::with_capacity(spec.ticks as usize);
+    let step_start = Instant::now();
+    for _ in 0..spec.ticks {
+        let one_step = Instant::now();
+        physics.step(harness.fixed_dt);
+        let elapsed = one_step.elapsed();
+        maximum_step = maximum_step.max(elapsed);
+        step_times.push(elapsed);
+    }
+    let step_elapsed = step_start.elapsed();
+    let particles = physics
+        .soft_bodies()
+        .map(|body| body.particle_count())
+        .sum::<usize>();
+    let finite = physics.bodies().all(|body| {
+        body.position.is_finite()
+            && body.rotation.is_finite()
+            && body.linear_velocity.is_finite()
+            && body.angular_velocity.is_finite()
+    }) && physics.soft_bodies().all(|body| {
+        body.particle_positions().iter().all(|p| p.is_finite())
+            && body.render_positions().iter().all(|p| p.is_finite())
+    });
+    let steps = spec.ticks.max(1) as f64;
+    step_times.sort();
+    let percentile_ms = |fraction: f64| {
+        if step_times.is_empty() {
+            0.0
+        } else {
+            let index = ((step_times.len() - 1) as f64 * fraction).round() as usize;
+            step_times[index].as_secs_f64() * 1000.0
+        }
+    };
+    emit(json!({
+        "type": "soft_wheel_benchmark_complete",
+        "variant": spec.variant,
+        "count": spec.count,
+        "ticks": spec.ticks,
+        "particles": particles,
+        "spawn_ms": spawn_elapsed.as_secs_f64() * 1000.0,
+        "step_ms": step_elapsed.as_secs_f64() * 1000.0 / steps,
+        "median_step_ms": percentile_ms(0.5),
+        "p95_step_ms": percentile_ms(0.95),
+        "max_step_ms": maximum_step.as_secs_f64() * 1000.0,
+        "finite": finite,
+    }));
+    if !finite {
+        return Err("soft wheel benchmark produced a non-finite state".into());
     }
     Ok(())
 }

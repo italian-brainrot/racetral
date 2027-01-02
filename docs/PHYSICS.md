@@ -70,15 +70,15 @@ implementation.
   AVBD's complete line-search/block solver; it does not use a logarithmic volume
   term or a hard inverted-volume/minimum-volume constraint. AGIPC solver
   acceleration is a future work item and is not implemented here.
-- **Rigid bodies are kinematic obstacles for soft-body contacts.** Even a
-  dynamic rigid body is an immutable input to the soft-body contact pass. Soft
-  contacts do not apply a two-way reaction impulse to the rigid body; rigid
-  bodies continue through the existing rigid solver independently. Their
-  velocities can participate in contact friction.
+- **Ordinary soft-body contacts are one-way.** Even a dynamic rigid body is an
+  immutable input to `SoftBody::step`; its velocity can participate in contact
+  friction, but the contact does not apply a reaction impulse to that rigid
+  body. Attached soft wheels are the exception: `World` supplies their mutable
+  carrier and applies equal-and-opposite impulses to dynamic contact obstacles.
 - **There is no self-collision within one soft body.** The separate soft–soft
-  pass is between different `SoftBody` instances and is only an approximate
-  particle-separation pass; it is not intra-body self-collision or full surface
-  contact.
+  pass is between different ordinary `SoftBody` instances and is only an
+  approximate particle-separation pass. Attached wheels skip this pass; it is
+  not intra-body self-collision or full surface contact.
 - **Collision LOD and point contacts are approximations.** The collision LOD can
   remove small details, and point contacts can miss triangle interiors. Box and
   sphere sweeps reduce some tunnelling, but capsule/cylinder contacts remain
@@ -91,8 +91,11 @@ implementation.
   target metric.
 
 The physics crate still does not implement a complete vehicle, suspension,
-collision filtering for jointed assemblies, terrain meshes, sleeping, or a
-complete swept continuous-collision solver. Capsule/box collision uses a bounded
+automatic collision filtering for jointed assemblies in the ordinary rigid
+solver, terrain meshes, sleeping, or a complete swept continuous-collision
+solver. The attached-wheel adapter excludes direct joint-connected obstacles
+from its tire contacts, but that is not a complete assembly-filtering system.
+Capsule/box collision uses a bounded
 union-of-spheres approximation, capsule inertia is approximated by a bounding
 box, and capsule/capsule currently has a single-point manifold (parallel capsule
 manifolds need more work). These are documented starting points, not claims of
@@ -122,6 +125,10 @@ production accuracy.
   open/disconnected meshes, rigid contacts, collision-LOD completeness, pinned
   bodies, soft–soft contacts, world integration, and bounded authored-crush
   recovery without floor-launch velocity.
+- `crates/physics/tests/soft_wheel.rs` covers rolling, rear-torque driving,
+  slippery huge-torque stability, a half-compressed super-heavy vehicle, and
+  all three attached-wheel variants. See [SOFT_WHEELS.md](SOFT_WHEELS.md) for
+  the coarse radial solver, visual scenarios, and optimization measurements.
 - `tests/model_import.rs` checks that the supplied GLBs import without rendering,
   including mesh, UV/normal, material-image, and deformable-part data.
 
@@ -145,13 +152,13 @@ The broad phase reports its most recent candidate count as
 accuracy guarantee.
 
 The interactive Tests menu also exposes visual versions of sphere settling,
-box stacking, cylinder rolling, the cube benchmark, the car regression, and the
-three-variant deformation comparison in `scenarios/tests/` and
-`src/test_defs.rs`. These use the same physics world and scenario commands as
-the headless harness; they are not a separate rendering-only simulation. The
-car scenario uses revolute joints and per-step torque just like
-`tests/vehicle.rs`, and the cube menu entry reports benchmark timing and
-broad-phase diagnostics.
+box stacking, cylinder rolling, the cube benchmark, the car regression, the
+three-variant deformation comparison, and four attached-soft-wheel regressions
+in `scenarios/tests/` and `src/test_defs.rs`. These use the same physics world
+and scenario commands as the headless harness; they are not a separate
+rendering-only simulation. The car scenario uses revolute joints and per-step
+torque just like `tests/vehicle.rs`, and the cube menu entry reports benchmark
+timing and broad-phase diagnostics.
 
 ## Deformation scenarios and benchmarks
 
