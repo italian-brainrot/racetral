@@ -224,6 +224,25 @@ discards startup intervals and checks finite particle/render/collision state. A
 measured separately from physics-step timings, with the mode, resolution,
 hardware, and configuration recorded.
 
+For a solver-only cross-check, `tools/benchmark_deformation_direct.py` invokes
+the harness's `benchmark_deformation` command and times `World::step` directly:
+
+```bash
+python3 tools/benchmark_deformation_direct.py \
+  --binary target/release/racetral \
+  --models classic_coupe --counts 1 4 8 16 32 64 128 256 \
+  --ticks 120 --output artifacts/deformation/performance-direct.json
+```
+
+Its `step_ms` and `max_step_ms` values exclude Bevy update, rendering, PNG
+readback, and FFmpeg work. They are useful for comparing deformation solvers,
+but are not rendered FPS or a complete gameplay frame-rate measurement. Use
+`--models` and `--counts` to sweep the other supplied assets; counts are
+limited to the harness maximum of 256.
+
+For slow-motion pole and 45-degree wall captures, see
+[IMPACT_VIDEOS.md](IMPACT_VIDEOS.md).
+
 All scenario and benchmark output under `artifacts/` is gitignored.
 
 ## Deformation benchmark results

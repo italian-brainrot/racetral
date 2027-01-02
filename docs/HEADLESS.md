@@ -282,6 +282,21 @@ cylinder/point-contact approximation and the lack of two-way soft/rigid response
 still apply, so these are deformation demonstrations rather than a complete
 crash simulator.
 
+To render slow-motion videos of those pole scenarios and matching 45-degree
+wall crashes for every model and deformation variant, use:
+
+```bash
+python3 tools/impact_videos.py --binary target/release/racetral
+```
+
+This writes individual MP4s, three-way comparison MP4s, source scenarios,
+frame PNGs, snapshots, and logs under `artifacts/deformation/impact_videos/`.
+The default playback is 4× slow motion (60 simulation ticks/s captured and
+played at 15 fps). FFmpeg and ffprobe are required only for encoding and
+validation; all scene capture uses the in-engine screenshot API. See
+[IMPACT_VIDEOS.md](IMPACT_VIDEOS.md) for the wall geometry, timing, output
+layout, filters, and validation tests.
+
 For repeated end-to-end measurements, build a release binary and run
 `tools/benchmark_deformation.py`. Rendered offscreen mode is the default:
 

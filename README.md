@@ -77,6 +77,18 @@ python3 tools/pole_impact_screenshots.py --binary target/release/racetral
 The images and snapshots are written under
 `artifacts/deformation/pole_impact/<model>/<variant>/`.
 
+To render slow-motion pole impacts and matching 45-degree wall crashes for all
+models and deformation variants, including three-way comparison videos:
+
+```bash
+python3 tools/impact_videos.py --binary target/release/racetral
+```
+
+The clips, source scenarios, frames, snapshots, and manifest are written under
+`artifacts/deformation/impact_videos/`. FFmpeg and ffprobe are required for
+encoding and validation. See [docs/IMPACT_VIDEOS.md](docs/IMPACT_VIDEOS.md) for
+the scenario geometry and timing.
+
 For a release-mode benchmark through the real headless loop, build the binary
 and run the Python driver (rendered offscreen mode is the default):
 
@@ -102,8 +114,8 @@ variant). See
 results, and raw report paths.
 
 All output under `artifacts/` is gitignored, including JSON snapshots, PNGs,
-and benchmark JSON. Use those files as local diagnostics rather than source
-fixtures.
+MP4s, and benchmark JSON. Use those files as local diagnostics rather than
+source fixtures.
 
 ## Menu and headless automation
 
@@ -163,6 +175,11 @@ part names, deformation behavior, and rebuild commands.
   a conservative 60 Hz screening summary.
 - `tools/pole_impact_screenshots.py`: generates elevated pole-impact rest/dent
   screenshots and snapshots for all model/variant combinations.
+- `tools/impact_videos.py`: captures and encodes slow-motion pole and 45-degree
+  wall impacts, including three-way comparison videos.
+- `tools/benchmark_deformation_direct.py`: measures pure `World::step` solver
+  timings separately from rendered/update-loop performance.
+- `docs/IMPACT_VIDEOS.md`: impact-video scenarios, timing, and validation.
 
 The initial rigid shapes are boxes, spheres, capsules, and cylinders. Static and
 dynamic bodies support mass, friction, restitution, damping, gravity scale,
