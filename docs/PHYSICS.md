@@ -180,9 +180,10 @@ python3 tools/pole_impact_screenshots.py --binary target/release/racetral
 ```
 
 The driver writes generated scenarios, logs, PNGs, and snapshots under
-`artifacts/deformation/pole_impact/<model>/<variant>/`. Its zero-gravity
-horizontal approach isolates the pole dent; the existing cylinder/point-contact
-and one-way soft/rigid limitations still apply.
+`artifacts/deformation/pole_impact/<model>/<variant>/`. Its gravity-enabled
+horizontal approach starts above the floor so the pole dent is not preempted by
+floor collapse; the existing cylinder/point-contact and one-way soft/rigid
+limitations still apply.
 
 The `benchmark_deformation` scenario command emits
 `deformation_benchmark_complete` events with particle/vertex counts, spawn time,

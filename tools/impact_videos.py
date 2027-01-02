@@ -6,15 +6,11 @@ advanced only by the scenario API and images are captured by the in-engine
 screenshot command; no window manager or synthetic input is involved. FFmpeg
 only encodes the captured PNG sequence and does not interpolate the motion.
 
-The approach uses the original pole-screenshot settings. At the saved impact
-frame, a scenario command increases soft-body damping so the zero-gravity
-demonstration can dissipate the crash and reach a measured rest interval.
-Physics-only probes measure that interval before any rendered frames are made.
-Adaptive source sampling is expanded to a constant-rate playback sequence with
-hard links, preserving the requested slow-motion factor without rendering every
-almost-static tail tick.
-
-By default this renders every supplied model with all three deformation
+The models are dynamic soft bodies with gravity enabled. They start above the
+floor so the approach does not crush them before the obstacle, and the captured
+clips end shortly after impact to show the resulting rotation and deformation.
+There is deliberately no artificial settling phase or capture-only gravity
+change. By default this renders every supplied model with all three deformation
 variants for both impact setups. Use --model, --variant, or --scenario to limit
 a run. The output includes individual MP4s, source scenarios, frame PNGs,
 snapshots, logs, and a manifest. Three-way comparison MP4s are made when all
@@ -43,7 +39,9 @@ if __package__:
         transform_point,
     )
     from .pole_impact_screenshots import (
+        MODEL_START_HEIGHT,
         MODELS as POLE_MODELS,
+        POLE_IMPACT_SPEED,
         VARIANTS,
         check_snapshot,
         make_scenario as make_pole_screenshot_scenario,
@@ -57,7 +55,9 @@ else:
         transform_point,
     )
     from pole_impact_screenshots import (
+        MODEL_START_HEIGHT,
         MODELS as POLE_MODELS,
+        POLE_IMPACT_SPEED,
         VARIANTS,
         check_snapshot,
         make_scenario as make_pole_screenshot_scenario,
@@ -66,28 +66,15 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS = ("pole", "wall45")
 TICK_RATE = 60
-IMPACT_SPEED = 6.0
+WALL_IMPACT_SPEED = 24.0
 POLE_POST_IMPACT_TICKS = 12
 WALL_POST_IMPACT_TICKS = 24
-# This is a capture-only settling aid, applied after the saved impact frame.
-# It is deliberately not used for the approach or the impact itself.
-CAPTURE_DAMPING = 20.0
-SETTLE_PROBE_MAX_TICK = 3600
-SETTLE_SPEED_THRESHOLD = 0.001
-SETTLE_POSITION_THRESHOLD = 0.10
-SETTLE_CENTER_THRESHOLD = 0.10
-SETTLE_AABB_THRESHOLD = 0.20
-SETTLE_HOLD_POSITION_THRESHOLD = 0.05
-SETTLE_HOLD_CENTER_THRESHOLD = 0.05
-SETTLE_HOLD_AABB_THRESHOLD = 0.10
-SETTLE_WINDOW_TICKS = 300
-SETTLE_HOLD_TICKS = 120
 EARLY_CAPTURE_TICKS = 60
-SETTLING_CAPTURE_STRIDE = 6
-REST_CAPTURE_STRIDE = 30
+TAIL_CAPTURE_STRIDE = 6
 FINAL_HOLD_FRAMES = 15
 WALL_ANGLE_DEGREES = 45.0
 WALL_APPROACH_DISTANCE = 4.0
+WALL_HALF_HEIGHT = 3.0
 WALL_HALF_THICKNESS = 0.25
 WALL_IMPACT_FRAME_DELAY_TICKS = 2
 POLE_RADIUS = 0.12
@@ -169,7 +156,7 @@ def pole_timing(model: str) -> dict[str, float | int]:
     minimum_z, _ = rotated_z_extrema(model, 0.0)
     contact_center_z = POLE_RADIUS - minimum_z
     distance = config["start_z"] - contact_center_z
-    contact_tick = distance / IMPACT_SPEED * TICK_RATE
+    contact_tick = distance / POLE_IMPACT_SPEED * TICK_RATE
     reference_tick = int(config["capture_tick"])
     final_tick = (
         max(reference_tick, math.ceil(contact_tick)) + POLE_POST_IMPACT_TICKS
@@ -178,6 +165,7 @@ def pole_timing(model: str) -> dict[str, float | int]:
         "contact_tick": contact_tick,
         "reference_tick": reference_tick,
         "final_tick": final_tick,
+        "impact_speed_m_s": POLE_IMPACT_SPEED,
     }
 
 
@@ -187,9 +175,9 @@ def wall_setup(model: str) -> dict:
     The wall plane is X/Y at Z=0. The car's local forward direction and its
     velocity are both rotated +45 degrees around Y. Thus the trajectory is
     45 degrees to the wall plane (and also 45 degrees to its normal). The
-    actual-mesh support places nominal source contact at tick 40 after a
-    4 m approach at 6 m/s. The collision LOD/contact skin activates at tick
-    42 in the current assets, so the saved impact frame is two ticks later.
+    actual-mesh support places nominal source contact at tick 10 after a
+    4 m approach at 24 m/s. The collision LOD/contact skin activates at tick
+    12 in the current assets, so the saved impact frame is two ticks later.
     """
     angle = math.radians(WALL_ANGLE_DEGREES)
     sine = math.sin(angle)
@@ -200,22 +188,26 @@ def wall_setup(model: str) -> dict:
     contact_z = WALL_HALF_THICKNESS - minimum_z
     support_z = -minimum_z
     approach = WALL_APPROACH_DISTANCE
-    start = [approach * sine, 0.0, contact_z + approach * cosine]
+    start = [
+        approach * sine,
+        MODEL_START_HEIGHT,
+        contact_z + approach * cosine,
+    ]
     forward = [-sine, 0.0, -cosine]
-    velocity = [IMPACT_SPEED * component for component in forward]
+    velocity = [WALL_IMPACT_SPEED * component for component in forward]
     half_angle = angle / 2
     rotation = [0.0, math.sin(half_angle), 0.0, math.cos(half_angle)]
     # These angled poses are retained as reference data for older callers.
-    # Video capture uses top_down_camera below.
+    # Video capture uses impact_camera below.
     camera = (
         {
-            "position": [-15.0, 18.0, 18.0],
-            "target": [0.0, 0.7, 4.0],
+            "position": [-12.0, 13.0, 14.0],
+            "target": [0.0, 2.5, 3.0],
         }
         if model == "light_aircraft"
         else {
-            "position": [-9.0, 12.0, 10.0],
-            "target": [0.0, 0.7, 2.0],
+            "position": [-10.0, 11.0, 12.0],
+            "target": [0.0, 2.0, 2.0],
         }
     )
     return {
@@ -223,37 +215,46 @@ def wall_setup(model: str) -> dict:
         "velocity": velocity,
         "rotation": rotation,
         "camera": camera,
-        "contact_tick": approach / IMPACT_SPEED * TICK_RATE,
-        "reference_tick": round(approach / IMPACT_SPEED * TICK_RATE)
+        "contact_tick": approach / WALL_IMPACT_SPEED * TICK_RATE,
+        "reference_tick": round(approach / WALL_IMPACT_SPEED * TICK_RATE)
         + WALL_IMPACT_FRAME_DELAY_TICKS,
-        "final_tick": round(approach / IMPACT_SPEED * TICK_RATE)
+        "final_tick": round(approach / WALL_IMPACT_SPEED * TICK_RATE)
         + WALL_IMPACT_FRAME_DELAY_TICKS
         + WALL_POST_IMPACT_TICKS,
         "contact_z": contact_z,
         "support_z": support_z,
         "rotated_min_z": minimum_z,
         "rotated_max_z": maximum_z,
+        "impact_speed_m_s": WALL_IMPACT_SPEED,
     }
 
 
 def base_spawns(model: str, variant: str) -> list[dict]:
-    """Reuse the original pole driver's floor, obstacle, and solver settings."""
+    """Reuse the pole driver's floor, obstacle, and solver settings."""
     scenario = make_pole_screenshot_scenario(model, variant)
     return copy.deepcopy(scenario["commands"][:3])
 
 
-def top_down_camera(model: str, scenario_kind: str) -> dict:
+def impact_camera(model: str, scenario_kind: str) -> dict:
+    """Use an angled view so pitch/roll, not just yaw, is visible."""
+    if scenario_kind == "wall45":
+        if model == "light_aircraft":
+            return {
+                "position": [-12.0, 13.0, 14.0],
+                "target": [0.0, 2.5, 3.0],
+            }
+        return {
+            "position": [-10.0, 11.0, 12.0],
+            "target": [0.0, 2.0, 2.0],
+        }
     if model == "light_aircraft":
-        target_z = 3.0 if scenario_kind == "wall45" else 2.0
-        height = 28.0
-    else:
-        target_z = 2.0 if scenario_kind == "wall45" else 1.0
-        height = 22.0
-    # X and Z are exactly equal to the target. CameraPose.transform uses a
-    # perpendicular Z up-axis for this vertical view; screen up is world +Z.
+        return {
+            "position": [6.0, 12.0, -7.0],
+            "target": [0.0, 2.0, 2.0],
+        }
     return {
-        "position": [0.0, height, target_z],
-        "target": [0.0, 0.0, target_z],
+        "position": [5.0, 10.0, -6.0],
+        "target": [0.0, 2.0, 1.0],
     }
 
 
@@ -266,7 +267,7 @@ def scenario_setup(
         timing = pole_timing(model)
         return (
             base_spawns(model, variant),
-            top_down_camera(model, scenario_kind),
+            impact_camera(model, scenario_kind),
             timing,
             None,
         )
@@ -278,11 +279,11 @@ def scenario_setup(
         "id": "wall",
         "shape": {
             "type": "box",
-            "half_extents": [10.0, 1.5, WALL_HALF_THICKNESS],
+            "half_extents": [10.0, WALL_HALF_HEIGHT, WALL_HALF_THICKNESS],
         },
         "body": {
             "static": True,
-            "position": [0.0, 1.5, 0.0],
+            "position": [0.0, WALL_HALF_HEIGHT, 0.0],
             "friction": 0.8,
         },
         "color": [0.42, 0.45, 0.5, 1.0],
@@ -292,19 +293,27 @@ def scenario_setup(
             "position": setup["start"],
             "rotation": setup["rotation"],
             "linear_velocity": setup["velocity"],
+            "gravity_scale": 1.0,
         }
     )
     return (
         [floor, wall, model_spawn],
-        top_down_camera(model, scenario_kind),
+        impact_camera(model, scenario_kind),
         setup,
         setup,
     )
 
 
+def impact_timing(scenario_kind: str, model: str) -> dict:
+    if scenario_kind == "pole":
+        return pole_timing(model)
+    if scenario_kind == "wall45":
+        return wall_setup(model)
+    raise ValueError(f"unknown impact scenario: {scenario_kind}")
+
+
 def capture_ticks(
     reference_tick: int,
-    settled_tick: int,
     final_tick: int,
     capture_every: int = 1,
     required_ticks=(),
@@ -315,15 +324,18 @@ def capture_ticks(
     added in either mode; playback_quantum below handles any resulting mixed
     intervals without changing simulation time.
     """
+    if capture_every <= 0 or TICK_RATE % capture_every:
+        raise ValueError("capture_every must be a positive divisor of 60")
+    if not 0 <= reference_tick <= final_tick:
+        raise ValueError("impact and final ticks must be ordered")
     if capture_every == 1:
-        early_end = min(reference_tick + EARLY_CAPTURE_TICKS, settled_tick)
+        early_end = min(reference_tick + EARLY_CAPTURE_TICKS, final_tick)
         ticks = set(range(0, early_end + 1))
-        ticks.update(range(early_end, settled_tick + 1, SETTLING_CAPTURE_STRIDE))
-        ticks.update(range(settled_tick, final_tick + 1, REST_CAPTURE_STRIDE))
+        ticks.update(range(early_end, final_tick + 1, TAIL_CAPTURE_STRIDE))
     else:
         ticks = set(range(0, final_tick + 1, capture_every))
     ticks.update(required_ticks)
-    ticks.update({0, reference_tick, settled_tick, final_tick})
+    ticks.update({0, reference_tick, final_tick})
     return sorted(tick for tick in ticks if 0 <= tick <= final_tick)
 
 
@@ -353,7 +365,7 @@ def geometry_delta(current: dict, earlier: dict) -> dict[str, float | None]:
     particle_delta = None
     if positions is not None and old_positions is not None:
         if len(positions) != len(old_positions):
-            raise RuntimeError("particle count changed between settling snapshots")
+            raise RuntimeError("particle count changed between snapshots")
         particle_delta = max(
             (
                 math.dist(position, old_position)
@@ -368,293 +380,6 @@ def geometry_delta(current: dict, earlier: dict) -> dict[str, float | None]:
     }
 
 
-def finite_number(value) -> bool:
-    return isinstance(value, (int, float)) and math.isfinite(value)
-
-
-def damping_command(model_spawn: dict, damping: float) -> dict:
-    return {
-        "type": "set_deformation_damping",
-        "id": model_spawn["id"],
-        "damping": damping,
-    }
-
-
-def calibrate_settling(
-    binary: Path, scenario_kind: str, model: str, variant: str, output: Path
-) -> dict:
-    """Measure a sustained rest interval with a physics-only dense probe.
-
-    The original damping remains active through the saved impact frame. The
-    damping change is then identical in this probe and the rendered scenario.
-    Exact particle positions are requested only for these diagnostic snapshots
-    and for the small set of key snapshots in the final render.
-    """
-    spawns, camera, timing, _ = scenario_setup(scenario_kind, model, variant)
-    reference_tick = int(timing["reference_tick"])
-    damping_tick = reference_tick
-    ticks = set(range(0, 361, 10)) | set(
-        range(360, SETTLE_PROBE_MAX_TICK + 1, 30)
-    )
-    ticks.update({reference_tick, damping_tick})
-    ticks = sorted(tick for tick in ticks if tick <= SETTLE_PROBE_MAX_TICK)
-    model_spawn = next(command for command in spawns if command["type"] == "spawn_model")
-    commands = copy.deepcopy(spawns)
-    for index, tick in enumerate(ticks):
-        commands.append(
-            {
-                "type": "snapshot",
-                "path": f"state_{tick:04d}.json",
-                "include_particles": True,
-            }
-        )
-        if tick == damping_tick:
-            commands.append(damping_command(model_spawn, CAPTURE_DAMPING))
-        if index + 1 < len(ticks):
-            commands.append({"type": "step", "ticks": ticks[index + 1] - tick})
-    commands.append({"type": "quit"})
-    scenario = {
-        "name": f"settle-probe-{scenario_kind}-{model}-{variant}",
-        "tick_rate": TICK_RATE,
-        # The vehicle retains gravity_scale=0 from the original demonstration.
-        # This is an intentional zero-gravity crash study, not a claim of
-        # gravitational floor settling.
-        "gravity": [0, -9.81, 0],
-        "camera": camera,
-        "commands": commands,
-    }
-    directory = output / "settling" / scenario_kind / model / variant
-    if directory.exists():
-        shutil.rmtree(directory)
-    directory.mkdir(parents=True)
-    scenario_path = directory / "scenario.json"
-    scenario_path.write_text(json.dumps(scenario, indent=2) + "\n")
-    log_path = directory / "process.log"
-    with log_path.open("w") as log:
-        completed = subprocess.run(
-            [
-                str(binary),
-                "--no-render",
-                "--scenario",
-                str(scenario_path),
-                "--output-dir",
-                str(directory),
-            ],
-            cwd=ROOT,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
-    if completed.returncode != 0:
-        raise RuntimeError(
-            f"settling probe failed for {scenario_kind}/{model}/{variant}: "
-            f"{log_path}\n{log_path.read_text(errors='replace')}"
-        )
-    states = [
-        check_impact_snapshot(directory / f"state_{tick:04d}.json", tick, variant)
-        for tick in ticks
-    ]
-    by_tick = {state["tick"]: state for state in states}
-    reference_state = by_tick[reference_tick]
-    if reference_state.get("soft_body_contacts", 0) <= 0:
-        raise RuntimeError(
-            f"nominal impact tick {reference_tick} has no contacts for "
-            f"{scenario_kind}/{model}/{variant}; adjust the reference tick"
-        )
-    contact_ticks = [
-        state["tick"]
-        for state in states
-        if state["tick"] > 0 and state.get("soft_body_contacts", 0) > 0
-    ]
-    if not contact_ticks:
-        raise RuntimeError(f"no wall/pole contact in settling probe for {model}/{variant}")
-
-    def stable(index: int) -> bool:
-        state = states[index]
-        tick = state["tick"]
-        if tick < max(360, reference_tick + SETTLE_WINDOW_TICKS):
-            return False
-        body = state["soft_bodies"][0]
-        if not body.get("particle_velocity_finite", False):
-            return False
-        speed = body.get("max_particle_speed")
-        if not finite_number(speed) or speed > SETTLE_SPEED_THRESHOLD:
-            return False
-        earlier_candidates = [
-            candidate
-            for candidate in states[:index]
-            if candidate["tick"] <= tick - SETTLE_WINDOW_TICKS
-        ]
-        if not earlier_candidates:
-            return False
-        delta = geometry_delta(state, earlier_candidates[-1])
-        return (
-            delta["particle"] is not None
-            and delta["particle"] <= SETTLE_POSITION_THRESHOLD
-            and delta["center"] <= SETTLE_CENTER_THRESHOLD
-            and delta["aabb"] <= SETTLE_AABB_THRESHOLD
-        )
-
-    settled_tick = None
-    final_tick = None
-    # Rest candidates use the regular 30-tick probe grid. Requiring two
-    # consecutive passing samples and a passing final hold avoids certifying a
-    # transient low-velocity instant.
-    for index in range(2, len(states)):
-        tick = states[index]["tick"]
-        if tick < 360 or tick % 30 or states[index - 1]["tick"] != tick - 30:
-            continue
-        if not stable(index) or not stable(index - 1):
-            continue
-        candidate_final = tick + SETTLE_HOLD_TICKS
-        if candidate_final not in by_tick:
-            continue
-        final_index = next(
-            i for i, state in enumerate(states) if state["tick"] == candidate_final
-        )
-        if not stable(final_index):
-            continue
-        hold_delta = geometry_delta(by_tick[candidate_final], states[index])
-        if (
-            hold_delta["particle"] is None
-            or hold_delta["particle"] > SETTLE_HOLD_POSITION_THRESHOLD
-            or hold_delta["center"] > SETTLE_HOLD_CENTER_THRESHOLD
-            or hold_delta["aabb"] > SETTLE_HOLD_AABB_THRESHOLD
-        ):
-            continue
-        settled_tick = tick
-        final_tick = candidate_final
-        break
-    if settled_tick is None or final_tick is None:
-        raise RuntimeError(
-            f"model did not settle within {SETTLE_PROBE_MAX_TICK} ticks: "
-            f"{scenario_kind}/{model}/{variant}"
-        )
-
-    settled_index = next(
-        i for i, state in enumerate(states) if state["tick"] == settled_tick
-    )
-    settled_earlier = [
-        state
-        for state in states[:settled_index]
-        if state["tick"] <= settled_tick - SETTLE_WINDOW_TICKS
-    ][-1]
-    settled_delta = geometry_delta(states[settled_index], settled_earlier)
-    final_delta = geometry_delta(by_tick[final_tick], states[settled_index])
-    result = {
-        "contact_tick": timing["contact_tick"],
-        "first_contact_tick": contact_ticks[0],
-        "reference_tick": reference_tick,
-        "damping_tick": damping_tick,
-        "settled_tick": settled_tick,
-        "final_tick": final_tick,
-        "calibrated_settled_tick": settled_tick,
-        "calibrated_final_tick": final_tick,
-        "settling": {
-            "probe_directory": str(directory),
-            "window_ticks": SETTLE_WINDOW_TICKS,
-            "hold_ticks": SETTLE_HOLD_TICKS,
-            "speed_threshold": SETTLE_SPEED_THRESHOLD,
-            "position_threshold": SETTLE_POSITION_THRESHOLD,
-            "center_threshold": SETTLE_CENTER_THRESHOLD,
-            "aabb_threshold": SETTLE_AABB_THRESHOLD,
-            "hold_position_threshold": SETTLE_HOLD_POSITION_THRESHOLD,
-            "hold_center_threshold": SETTLE_HOLD_CENTER_THRESHOLD,
-            "hold_aabb_threshold": SETTLE_HOLD_AABB_THRESHOLD,
-            "settled_max_particle_speed": states[settled_index]["soft_bodies"][0][
-                "max_particle_speed"
-            ],
-            "settled_particle_displacement": settled_delta["particle"],
-            "settled_center_delta": settled_delta["center"],
-            "settled_aabb_delta": settled_delta["aabb"],
-            "final_particle_displacement": final_delta["particle"],
-            "final_center_delta": final_delta["center"],
-            "final_aabb_delta": final_delta["aabb"],
-        },
-    }
-    print(json.dumps({"settling_probe": result}), flush=True)
-    return result
-
-
-def load_probe_states(calibration: dict) -> dict[int, dict]:
-    directory = Path(calibration["settling"]["probe_directory"])
-    states = {}
-    for path in directory.glob("state_*.json"):
-        state = json.loads(path.read_text())
-        states[state["tick"]] = state
-    return states
-
-
-def settling_pair_valid(states: dict[int, dict], settled_tick: int, final_tick: int) -> bool:
-    """Check one common rest/hold pair against every variant's probe."""
-    if settled_tick not in states or final_tick not in states:
-        return False
-
-    def rest_state_valid(state: dict) -> bool:
-        if state["tick"] < 360:
-            return False
-        body = state["soft_bodies"][0]
-        speed = body.get("max_particle_speed")
-        if (
-            not body.get("particle_velocity_finite", False)
-            or not finite_number(speed)
-            or speed > SETTLE_SPEED_THRESHOLD
-        ):
-            return False
-        earlier_ticks = [
-            tick
-            for tick in states
-            if tick <= state["tick"] - SETTLE_WINDOW_TICKS
-        ]
-        if not earlier_ticks:
-            return False
-        earlier_state = states[max(earlier_ticks)]
-        delta = geometry_delta(state, earlier_state)
-        return (
-            delta["particle"] is not None
-            and delta["particle"] <= SETTLE_POSITION_THRESHOLD
-            and delta["center"] <= SETTLE_CENTER_THRESHOLD
-            and delta["aabb"] <= SETTLE_AABB_THRESHOLD
-        )
-
-    settled = states[settled_tick]
-    final = states[final_tick]
-    # Match the individual probe's sustained-sample requirement at both ends
-    # of the common interval, not just at the two selected snapshots.
-    for tick in (settled_tick - 30, settled_tick, final_tick - 30, final_tick):
-        if tick not in states or not rest_state_valid(states[tick]):
-            return False
-    hold = geometry_delta(final, settled)
-    return (
-        hold["particle"] is not None
-        and hold["particle"] <= SETTLE_HOLD_POSITION_THRESHOLD
-        and hold["center"] <= SETTLE_HOLD_CENTER_THRESHOLD
-        and hold["aabb"] <= SETTLE_HOLD_AABB_THRESHOLD
-    )
-
-
-def choose_shared_settling(calibrations: dict[str, dict]) -> tuple[int, int]:
-    """Find the earliest common pair passing all variants' rest checks."""
-    probe_states = {
-        variant: load_probe_states(calibration)
-        for variant, calibration in calibrations.items()
-    }
-    first_settled = max(item["settled_tick"] for item in calibrations.values())
-    last_final = min(
-        max(states) for states in probe_states.values()
-    )
-    for settled_tick in range(first_settled, last_final - SETTLE_HOLD_TICKS + 1, 30):
-        final_tick = settled_tick + SETTLE_HOLD_TICKS
-        if all(
-            settling_pair_valid(states, settled_tick, final_tick)
-            for states in probe_states.values()
-        ):
-            return settled_tick, final_tick
-    raise RuntimeError(
-        "no common settled/final interval passed every deformation variant"
-    )
-
-
 def make_scenario(
     scenario_kind: str,
     model: str,
@@ -665,40 +390,18 @@ def make_scenario(
 ) -> tuple[dict, dict]:
     if capture_every <= 0 or TICK_RATE % capture_every:
         raise ValueError("capture_every must be a positive divisor of 60")
-    if timing_override is None:
-        raise ValueError(
-            "impact scenarios require calibrated timing_override; "
-            "call calibrate_settling first"
-        )
     spawns, camera, timing, setup = scenario_setup(scenario_kind, model, variant)
-    if timing_override:
+    if timing_override is not None:
         timing = {**timing, **timing_override}
 
     reference_tick = int(timing["reference_tick"])
-    settled_tick = int(timing.get("settled_tick", reference_tick))
     final_tick = int(timing["final_tick"])
-    damping_tick = int(timing.get("damping_tick", reference_tick))
-    if not 0 <= reference_tick <= settled_tick <= final_tick:
-        raise ValueError("impact, settled, and final ticks must be ordered")
-    if not reference_tick <= damping_tick <= final_tick:
-        raise ValueError("damping tick must be between impact and final ticks")
-    if final_tick - settled_tick < SETTLE_HOLD_TICKS:
-        raise ValueError("final tick must include the complete settling hold")
-    settle_check_tick = final_tick - SETTLE_WINDOW_TICKS
-    if settle_check_tick < 0:
-        raise ValueError("final tick is too short for the settling validation window")
-    required_ticks = {
-        0,
-        reference_tick,
-        settled_tick,
-        damping_tick,
-        final_tick,
-    }
-    required_ticks.add(settle_check_tick)
+    if not 0 <= reference_tick <= final_tick:
+        raise ValueError("impact and final ticks must be ordered")
+    required_ticks = {0, reference_tick, final_tick}
     if ticks_override is None:
         ticks = capture_ticks(
             reference_tick,
-            settled_tick,
             final_tick,
             capture_every,
             required_ticks,
@@ -706,25 +409,17 @@ def make_scenario(
     else:
         ticks = sorted(set(ticks_override))
         missing = required_ticks.difference(ticks)
-        if missing or ticks[0] != 0 or ticks[-1] != final_tick:
+        if missing or not ticks or ticks[0] != 0 or ticks[-1] != final_tick:
             raise ValueError(
                 f"capture schedule does not contain required ticks {sorted(missing)}"
             )
-    if damping_tick not in ticks:
-        raise ValueError("damping tick must be a captured tick")
     quantum = playback_quantum(ticks)
 
-    # Logical snapshot names are independent of tick numbers. In particular,
-    # settled and settle_check may share a tick but must still both be written
-    # and validated.
     snapshot_specs = [
         ("rest", 0),
         ("impact", reference_tick),
-        ("settled", settled_tick),
+        ("final", final_tick),
     ]
-    snapshot_specs.append(("settle_check", settle_check_tick))
-    snapshot_specs.append(("final", final_tick))
-    model_spawn = next(command for command in spawns if command["type"] == "spawn_model")
     commands = copy.deepcopy(spawns)
     frames = []
     for index, tick in enumerate(ticks):
@@ -739,10 +434,6 @@ def make_scenario(
                 )
         frame_path = f"frames/frame_{index:04d}.png"
         commands.append({"type": "screenshot", "path": frame_path})
-        if tick == damping_tick:
-            # This deliberately follows the impact screenshot. The approach
-            # and saved impact frame therefore use the original damping.
-            commands.append(damping_command(model_spawn, CAPTURE_DAMPING))
         if index + 1 < len(ticks):
             delta = ticks[index + 1] - tick
             if delta % quantum:
@@ -781,37 +472,29 @@ def make_scenario(
         "playback_quantum": quantum,
         "contact_tick": timing["contact_tick"],
         "reference_tick": reference_tick,
-        "damping_tick": damping_tick,
-        "damping": CAPTURE_DAMPING,
-        "settled_tick": settled_tick,
         "final_tick": final_tick,
-        "calibrated_settled_tick": int(
-            timing.get("calibrated_settled_tick", settled_tick)
-        ),
-        "calibrated_final_tick": int(
-            timing.get("calibrated_final_tick", final_tick)
-        ),
-        "settle_check_tick": settle_check_tick,
         "frames": frames,
         "captured_frame_count": len(frames),
         "frame_count": sum(frame["playback_repeat"] for frame in frames),
         "final_hold_frames": FINAL_HOLD_FRAMES,
         "camera": camera,
+        "start_height_m": MODEL_START_HEIGHT,
+        "gravity_scale": 1.0,
     }
-    if timing_override and "settling" in timing_override:
-        metadata["settling"] = timing_override["settling"]
     if scenario_kind == "wall45":
         metadata.update(
             {
                 "wall_angle_degrees": WALL_ANGLE_DEGREES,
                 "approach_distance_m": WALL_APPROACH_DISTANCE,
-                "impact_speed_m_s": IMPACT_SPEED,
+                "impact_speed_m_s": WALL_IMPACT_SPEED,
                 "initial_position": setup["start"],
                 "initial_velocity": setup["velocity"],
                 "initial_rotation_xyzw": setup["rotation"],
                 "wall_contact_z": setup["contact_z"],
             }
         )
+    else:
+        metadata["impact_speed_m_s"] = POLE_IMPACT_SPEED
     return scenario, metadata
 
 
@@ -824,8 +507,10 @@ def check_impact_snapshot(path: Path, expected_tick: int, variant: str) -> dict:
     if not body.get("particle_velocity_finite", False):
         raise RuntimeError(f"non-finite particle velocity in {path}")
     speed = body.get("max_particle_speed")
-    if not finite_number(speed):
+    if not isinstance(speed, (int, float)) or not math.isfinite(speed):
         raise RuntimeError(f"non-finite particle speed in {path}")
+    if body.get("gravity_scale") != 1.0:
+        raise RuntimeError(f"impact model is not gravity-enabled in {path}")
     return state
 
 
@@ -904,9 +589,7 @@ def encode_video(
             arguments, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False
         )
     if completed.returncode != 0:
-        raise RuntimeError(
-            f"FFmpeg failed for {video_path}; see {directory / 'ffmpeg.log'}"
-        )
+        raise RuntimeError(f"FFmpeg failed for {video_path}; see {directory / 'ffmpeg.log'}")
 
 
 def probe_video(path: Path) -> dict:
@@ -947,7 +630,7 @@ def run_one(
     ticks_override: list[int] | None = None,
 ) -> dict:
     if timing is None:
-        timing = calibrate_settling(binary, scenario_kind, model, variant, output)
+        timing = impact_timing(scenario_kind, model)
     directory = output / scenario_kind / model / variant
     if directory.exists():
         shutil.rmtree(directory)
@@ -987,18 +670,24 @@ def run_one(
     ]
     with log_path.open("w") as log:
         completed = subprocess.run(
-            arguments, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False
+            arguments,
+            cwd=ROOT,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=False,
         )
     if completed.returncode != 0:
         raise RuntimeError(
             f"impact capture failed for {scenario_kind}/{model}/{variant}; "
-            f"see {log_path}\n" + log_path.read_text(errors="replace")
+            f"see {log_path}\n{log_path.read_text(errors='replace')}"
         )
 
     frame_by_tick = {frame["tick"]: frame for frame in metadata["frames"]}
-    key_ticks = [("rest", 0), ("impact", metadata["reference_tick"]), ("settled", metadata["settled_tick"])]
-    key_ticks.append(("settle_check", metadata["settle_check_tick"]))
-    key_ticks.append(("final", metadata["final_tick"]))
+    key_ticks = [
+        ("rest", 0),
+        ("impact", metadata["reference_tick"]),
+        ("final", metadata["final_tick"]),
+    ]
     states = {}
     for name, tick in key_ticks:
         snapshot = directory / f"{name}.json"
@@ -1016,56 +705,12 @@ def run_one(
         if name == "impact" and state.get("soft_body_contacts", 0) <= 0:
             raise RuntimeError(
                 f"impact tick {tick} has no contacts for "
-                f"{scenario_kind}/{model}/{variant}"
+                f"{scenario_kind}/{model}/{variant}; adjust the reference tick"
             )
-        if name in ("settled", "settle_check", "final"):
-            body = state["soft_bodies"][0]
-            speed = body.get("max_particle_speed")
-            if (
-                not body.get("particle_velocity_finite", False)
-                or not finite_number(speed)
-                or speed > SETTLE_SPEED_THRESHOLD
-            ):
-                raise RuntimeError(
-                    f"body is still moving at {name} tick {tick} for "
-                    f"{scenario_kind}/{model}/{variant}"
-                )
         metadata[f"{name}_soft_body_contacts"] = state.get("soft_body_contacts", 0)
         metadata[f"{name}_max_particle_speed"] = state["soft_bodies"][0].get(
             "max_particle_speed"
         )
-
-    final_delta = geometry_delta(states["final"], states["settle_check"])
-    if (
-        final_delta["particle"] is None
-        or final_delta["particle"] > SETTLE_POSITION_THRESHOLD
-        or final_delta["center"] > SETTLE_CENTER_THRESHOLD
-        or final_delta["aabb"] > SETTLE_AABB_THRESHOLD
-    ):
-        raise RuntimeError(
-            f"final geometry is still moving for {scenario_kind}/{model}/{variant}: "
-            f"{final_delta}"
-        )
-    hold_delta = geometry_delta(states["final"], states["settled"])
-    if (
-        hold_delta["particle"] is None
-        or hold_delta["particle"] > SETTLE_HOLD_POSITION_THRESHOLD
-        or hold_delta["center"] > SETTLE_HOLD_CENTER_THRESHOLD
-        or hold_delta["aabb"] > SETTLE_HOLD_AABB_THRESHOLD
-    ):
-        raise RuntimeError(
-            f"final hold is still moving for {scenario_kind}/{model}/{variant}: "
-            f"{hold_delta}"
-        )
-    metadata["final_particle_displacement"] = final_delta["particle"]
-    metadata["final_center_delta"] = final_delta["center"]
-    metadata["final_aabb_delta"] = final_delta["aabb"]
-    metadata["hold_particle_displacement"] = hold_delta["particle"]
-    metadata["hold_center_delta"] = hold_delta["center"]
-    metadata["hold_aabb_delta"] = hold_delta["aabb"]
-    metadata["final_max_particle_speed"] = states["final"]["soft_bodies"][0][
-        "max_particle_speed"
-    ]
 
     expected_frames = metadata["frames"]
     actual_frames = sorted((directory / "frames").glob("frame_*.png"))
@@ -1247,45 +892,35 @@ def main() -> None:
 
     for scenario_kind in scenarios:
         for model in models:
-            calibrations = {
-                variant: calibrate_settling(
-                    binary, scenario_kind, model, variant, output
-                )
-                for variant in variants
+            timings = {
+                variant: impact_timing(scenario_kind, model) for variant in variants
             }
-            references = {item["reference_tick"] for item in calibrations.values()}
-            damping_ticks = {item["damping_tick"] for item in calibrations.values()}
-            if len(references) != 1 or len(damping_ticks) != 1:
+            references = {int(item["reference_tick"]) for item in timings.values()}
+            if len(references) != 1:
                 raise RuntimeError(
-                    f"variants require different impact/damping ticks for {scenario_kind}/{model}"
+                    f"variants require different impact ticks for {scenario_kind}/{model}"
                 )
             common_reference = references.pop()
-            common_settled_tick, common_final_tick = choose_shared_settling(
-                calibrations
+            post_impact_ticks = (
+                POLE_POST_IMPACT_TICKS
+                if scenario_kind == "pole"
+                else WALL_POST_IMPACT_TICKS
             )
-            required_ticks = {
-                0,
-                common_reference,
-                common_settled_tick,
-                common_final_tick,
-                common_final_tick - SETTLE_WINDOW_TICKS,
-            }
+            common_final = common_reference + post_impact_ticks
+            required_ticks = {0, common_reference, common_final}
             # Every variant gets this exact source schedule and playback repeat
             # map, so xstack compares the same simulation tick at every frame.
             shared_ticks = capture_ticks(
                 common_reference,
-                common_settled_tick,
-                common_final_tick,
+                common_final,
                 arguments.capture_every,
                 required_ticks,
             )
             scenario_results = []
             for variant in variants:
-                timing = dict(calibrations[variant])
+                timing = dict(timings[variant])
                 timing["reference_tick"] = common_reference
-                timing["damping_tick"] = common_reference
-                timing["settled_tick"] = common_settled_tick
-                timing["final_tick"] = common_final_tick
+                timing["final_tick"] = common_final
                 result = run_one(
                     binary,
                     scenario_kind,
@@ -1302,7 +937,9 @@ def main() -> None:
                 videos.append(result)
                 scenario_results.append(result)
                 write_manifest()
-            comparison = make_comparison(scenario_kind, model, scenario_results, output)
+            comparison = make_comparison(
+                scenario_kind, model, scenario_results, output
+            )
             if comparison:
                 comparisons.append(comparison)
                 write_manifest()

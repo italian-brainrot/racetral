@@ -2,10 +2,11 @@
 """Render elevated pole-impact comparisons for every model and variant.
 
 Each run uses Racetral's scenario API: a dynamic GLB approaches a static
-cylinder pole, then the harness captures rest and impact PNGs plus JSON
-snapshots. Zero gravity keeps the demonstration focused on the pole dent.
-The script does not create a window or inject input; run it with a GPU
-available and use the release binary for consistent results.
+cylinder pole with gravity enabled, then the harness captures rest and impact
+PNGs plus JSON snapshots. The model starts above the floor so the approach
+does not crush it before the pole hit. The script does not create a window or
+inject input; run it with a GPU available and use the release binary for
+consistent results.
 """
 from __future__ import annotations
 
@@ -16,21 +17,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIANTS = ("vbd_mesh", "particle_xpbd", "shape_matching")
+POLE_IMPACT_SPEED = 6.0
+MODEL_START_HEIGHT = 2.0
+POLE_HALF_HEIGHT = 3.0
 MODELS = {
     "classic_coupe": {
         "start_z": 3.0,
         "capture_tick": 24,
-        "camera": {"position": [1.5, 9.0, -2.0], "target": [0.0, 0.5, 1.0]},
+        "camera": {"position": [5.0, 10.0, -6.0], "target": [0.0, 2.0, 1.0]},
     },
     "light_aircraft": {
         "start_z": 5.0,
         "capture_tick": 27,
-        "camera": {"position": [4.0, 14.0, -4.0], "target": [0.0, 0.7, 2.5]},
+        "camera": {"position": [6.0, 12.0, -7.0], "target": [0.0, 2.0, 2.0]},
     },
     "tube_buggy": {
         "start_z": 3.5,
         "capture_tick": 24,
-        "camera": {"position": [2.0, 10.0, -2.5], "target": [0.0, 0.6, 1.2]},
+        "camera": {"position": [5.0, 10.0, -6.0], "target": [0.0, 2.0, 1.0]},
     },
 }
 
@@ -53,8 +57,12 @@ def make_scenario(model: str, variant: str) -> dict:
         {
             "type": "spawn",
             "id": "pole",
-            "shape": {"type": "cylinder", "radius": 0.12, "half_height": 1.25},
-            "body": {"static": True, "position": [0, 1.25, 0]},
+            "shape": {
+                "type": "cylinder",
+                "radius": 0.12,
+                "half_height": POLE_HALF_HEIGHT,
+            },
+            "body": {"static": True, "position": [0, POLE_HALF_HEIGHT, 0]},
             "color": [0.8, 0.35, 0.08, 1],
         },
         {
@@ -64,9 +72,9 @@ def make_scenario(model: str, variant: str) -> dict:
             "variant": variant,
             "body": {
                 "mass": 300,
-                "position": [0, 0, config["start_z"]],
-                "linear_velocity": [0, 0, -6],
-                "gravity_scale": 0,
+                "position": [0, MODEL_START_HEIGHT, config["start_z"]],
+                "linear_velocity": [0, 0, -POLE_IMPACT_SPEED],
+                "gravity_scale": 1,
             },
             "settings": {
                 "target_spacing": 0.4,
