@@ -267,6 +267,21 @@ command uses `--no-render`, so its screenshot event is skipped; remove that flag
 to capture the impact image. The performance scenario emits physics-only
 benchmark events.
 
+For elevated, dent-focused pole-impact views of all three models and all three
+variants, use the scenario driver:
+
+```bash
+python3 tools/pole_impact_screenshots.py --binary target/release/racetral
+```
+
+It writes `artifacts/deformation/pole_impact/<model>/<variant>/` with generated
+`scenario.json`, `process.log`, and rest/impact PNG and JSON files. The scenario
+uses a static cylinder pole, a zero-gravity horizontal approach, and an elevated
+camera; `--model` and `--variant` can limit a run to one combination. The
+cylinder/point-contact approximation and the lack of two-way soft/rigid response
+still apply, so these are deformation demonstrations rather than a complete
+crash simulator.
+
 For repeated end-to-end measurements, build a release binary and run
 `tools/benchmark_deformation.py`. Rendered offscreen mode is the default:
 
@@ -290,6 +305,13 @@ timings are not rendered FPS, and a `--no-render` `median_fps` value must not be
 reported as one. See the measured results section in
 [docs/PHYSICS.md](docs/PHYSICS.md). Use `tools/report_deformation.py` to combine
 multiple result arrays into a raw table and conservative 60 Hz screening summary.
+
+For separate variant reports, invoke the benchmark driver once per variant (the
+`--variants` option accepts one value), then pass only that variant's model and
+mode arrays to `tools/report_deformation.py`. The resulting files are
+`artifacts/deformation/per-variant/<variant>/report.json` and `report.md`; the
+individual `norender-<model>.json` and `render-<model>.json` files retain the raw
+measurements.
 
 All scenario screenshots, snapshots, and benchmark output under `artifacts/` are
 gitignored.

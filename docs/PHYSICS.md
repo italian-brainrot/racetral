@@ -173,6 +173,17 @@ cargo run --release -- --no-render \
   --output-dir artifacts/deformation/performance-scenario
 ```
 
+For elevated pole-impact rest/dent views of every model and variant, use:
+
+```bash
+python3 tools/pole_impact_screenshots.py --binary target/release/racetral
+```
+
+The driver writes generated scenarios, logs, PNGs, and snapshots under
+`artifacts/deformation/pole_impact/<model>/<variant>/`. Its zero-gravity
+horizontal approach isolates the pole dent; the existing cylinder/point-contact
+and one-way soft/rigid limitations still apply.
+
 The `benchmark_deformation` scenario command emits
 `deformation_benchmark_complete` events with particle/vertex counts, spawn time,
 average `step_ms`, `max_step_ms`, and a finite-state check. It measures physics
@@ -251,6 +262,11 @@ variant. At 32 rendered instances, coupe/buggy median frame times were roughly
 (p95 about 30–31 ms); this is why the common rendered screening count is not
 32. No windowed FPS was measured, and no-render `median_fps` values are not
 rendered FPS.
+
+Separate per-variant raw arrays and reports are also available under
+`artifacts/deformation/per-variant/<variant>/` (`report.json` and `report.md`),
+with `norender-<model>.json` and `render-<model>.json` source arrays. These are
+separate runs of the same driver, not windowed gameplay measurements.
 
 Raw results and a generated table are in the gitignored files
 `artifacts/deformation/performance-report.json` and

@@ -68,6 +68,15 @@ authoring and benchmark commands. See [docs/HEADLESS.md](docs/HEADLESS.md) for
 the command schemas and [docs/MODELS.md](docs/MODELS.md) for model coordinates,
 part selection, and rebuilding.
 
+To capture elevated pole-impact rest/dent views for every model and variant:
+
+```bash
+python3 tools/pole_impact_screenshots.py --binary target/release/racetral
+```
+
+The images and snapshots are written under
+`artifacts/deformation/pole_impact/<model>/<variant>/`.
+
 For a release-mode benchmark through the real headless loop, build the binary
 and run the Python driver (rendered offscreen mode is the default):
 
@@ -152,6 +161,8 @@ part names, deformation behavior, and rebuild commands.
 - `tools/benchmark_deformation.py`: release-mode deformation benchmark driver.
 - `tools/report_deformation.py`: combines benchmark arrays into raw tables and
   a conservative 60 Hz screening summary.
+- `tools/pole_impact_screenshots.py`: generates elevated pole-impact rest/dent
+  screenshots and snapshots for all model/variant combinations.
 
 The initial rigid shapes are boxes, spheres, capsules, and cylinders. Static and
 dynamic bodies support mass, friction, restitution, damping, gravity scale,
